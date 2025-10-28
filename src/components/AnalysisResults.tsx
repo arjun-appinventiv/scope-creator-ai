@@ -1,7 +1,10 @@
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Lightbulb, CheckCircle2, FileText, Zap, AlertTriangle, Building2, TrendingUp, XCircle } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Lightbulb, CheckCircle2, FileText, Zap, AlertTriangle, Building2, TrendingUp, XCircle, Download } from "lucide-react";
 import type { AnalysisResult } from "@/pages/Index";
+import { exportScopeOfWorkToWord } from "@/lib/exportToWord";
+import { toast } from "sonner";
 
 interface AnalysisResultsProps {
   analysis: AnalysisResult;
@@ -129,11 +132,28 @@ export const AnalysisResults = ({ analysis }: AnalysisResultsProps) => {
 
       {/* Scope of Work */}
       <Card className="p-8 border-border/50 shadow-lg bg-card">
-        <div className="flex items-center gap-2 mb-6">
-          <div className="p-2 rounded-lg bg-primary/10">
-            <FileText className="w-5 h-5 text-primary" />
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-2">
+            <div className="p-2 rounded-lg bg-primary/10">
+              <FileText className="w-5 h-5 text-primary" />
+            </div>
+            <h3 className="text-xl font-semibold">Draft Scope of Work</h3>
           </div>
-          <h3 className="text-xl font-semibold">Draft Scope of Work</h3>
+          <Button 
+            variant="gradient" 
+            onClick={async () => {
+              try {
+                await exportScopeOfWorkToWord(analysis.scopeOfWork);
+                toast.success("Document exported successfully! Upload to Google Docs to edit.");
+              } catch (error) {
+                toast.error("Failed to export document");
+              }
+            }}
+            className="gap-2"
+          >
+            <Download className="w-4 h-4" />
+            Export to Word
+          </Button>
         </div>
         <div className="space-y-4">
           <div className="prose prose-slate max-w-none">

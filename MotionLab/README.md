@@ -124,7 +124,7 @@ MotionLab/
 │       └── Views/                Dashboard, Automation, Profiles, History, Diagnostics Lab, Test Window, Settings, components
 ├── Tests/MotionLabCoreTests/     Swift Testing (runs with Xcode or the Command Line Tools alone)
 ├── Packaging/                    Info.plist, entitlements
-└── scripts/                      build-app.sh, package-dmg.sh
+└── scripts/                      build-app.sh, package-dmg.sh, test-linux.sh
 ```
 
 The engine talks to the outside world only through three protocols: `TargetEnvironment`, `EventSink` and
@@ -229,6 +229,12 @@ them. There is no export.
 
 ```bash
 cd MotionLab && swift test
+```
+
+On Linux (Docker; builds and tests `MotionLabCore` only):
+
+```bash
+cd MotionLab && scripts/test-linux.sh
 ```
 
 120 tests cover models and validation, the SQLite layer (CRUD, migrations, transactions, crash recovery,

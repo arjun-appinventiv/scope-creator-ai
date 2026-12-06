@@ -10,6 +10,8 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model: AppModel
+    /// The Diagnostics Lab's Test Window, shared by the window's view and the event poster.
+    let testWindowProbe: TestWindowProbe
     private let databaseError: String?
     private lazy var hotkeyMonitor = EmergencyHotkeyMonitor { [weak self] in self?.model.emergencyStop() }
     private lazy var physicalInputMonitor = PhysicalInputMonitor { [weak self] in
@@ -31,9 +33,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             database = (try? DatabaseLocation.openInMemory())!
         }
         databaseError = openError
+        let probe = TestWindowProbe()
+        testWindowProbe = probe
         model = AppModel(dependencies: AppDependencies(database: database,
                                                        environment: MacTargetEnvironment(),
-                                                       sink: MacEventSink()))
+                                                       sink: MacEventSink(),
+                                                       diagnosticProbe: probe,
+                                                       diagnosticSink: MacDiagnosticEventSink(probe: probe)))
         super.init()
     }
 
@@ -43,6 +49,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if model.recoveredSessionCount > 0 {
             model.errorMessage = "\(model.recoveredSessionCount) session(s) were still open when MotionLab last quit "
                 + "unexpectedly. They are marked as interrupted in Activity History."
+        }
+        if model.diagnostics.recoveredSessionCount > 0 {
+            model.errorMessage = "\(model.diagnostics.recoveredSessionCount) diagnostics session(s) were still open "
+                + "when MotionLab last quit unexpectedly. They are marked as interrupted in the Diagnostics Lab."
         }
         appliedLaunchAtLogin = LaunchAtLogin.isEnabled
         Task { await model.refreshTargets() }

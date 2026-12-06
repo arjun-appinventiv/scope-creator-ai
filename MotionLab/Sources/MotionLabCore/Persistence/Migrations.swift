@@ -2,7 +2,7 @@ import Foundation
 
 /// Schema migrations, tracked with `PRAGMA user_version`.
 public enum Migrations {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
 
     static let steps: [Int: String] = [
         1: """
@@ -40,6 +40,44 @@ public enum Migrations {
             key    TEXT PRIMARY KEY,
             value  TEXT NOT NULL
         );
+        """,
+        // Diagnostics Lab. Generated and received events live in separate tables on purpose:
+        // each side is recorded independently and only compared at report time.
+        2: """
+        CREATE TABLE IF NOT EXISTS diag_sessions (
+            id             TEXT PRIMARY KEY,
+            started_at     REAL NOT NULL,
+            ended_at       REAL,
+            outcome        TEXT,
+            plan           TEXT NOT NULL,
+            target_name    TEXT NOT NULL,
+            error_message  TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_diag_sessions_started ON diag_sessions(started_at DESC);
+        CREATE TABLE IF NOT EXISTS diag_generated (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id     TEXT NOT NULL REFERENCES diag_sessions(id) ON DELETE CASCADE,
+            sequence       INTEGER NOT NULL,
+            kind           TEXT NOT NULL,
+            timestamp      REAL NOT NULL,
+            source         TEXT NOT NULL,
+            target         TEXT NOT NULL,
+            status         TEXT NOT NULL,
+            error_message  TEXT,
+            x              REAL,
+            y              REAL
+        );
+        CREATE INDEX IF NOT EXISTS idx_diag_generated_session ON diag_generated(session_id, sequence);
+        CREATE TABLE IF NOT EXISTS diag_received (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id     TEXT NOT NULL REFERENCES diag_sessions(id) ON DELETE CASCADE,
+            kind           TEXT NOT NULL,
+            timestamp      REAL NOT NULL,
+            sequence       INTEGER,
+            source         TEXT NOT NULL,
+            detail         TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_diag_received_session ON diag_received(session_id, timestamp);
         """,
     ]
 

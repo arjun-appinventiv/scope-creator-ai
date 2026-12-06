@@ -4,7 +4,7 @@ import MotionLabCore
 import SwiftUI
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case dashboard, automation, profiles, history, settings
+    case dashboard, automation, profiles, history, diagnostics, settings
 
     var id: String { rawValue }
 
@@ -14,6 +14,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .automation: "Automation"
         case .profiles: "Profiles"
         case .history: "Activity History"
+        case .diagnostics: "Diagnostics Lab"
         case .settings: "Settings"
         }
     }
@@ -24,6 +25,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .automation: "cursorarrow.motionlines"
         case .profiles: "slider.horizontal.3"
         case .history: "clock.arrow.circlepath"
+        case .diagnostics: "waveform.path.ecg"
         case .settings: "gearshape"
         }
     }
@@ -42,10 +44,13 @@ struct RootView: View {
                 if model.isAutomationActive {
                     ActiveAutomationBanner()
                 }
+                if model.diagnostics.isActive {
+                    DiagnosticsBanner()
+                }
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .animation(.easeInOut(duration: 0.25), value: model.isAutomationActive)
+            .animation(.easeInOut(duration: 0.25), value: model.isAnythingActive)
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -73,6 +78,7 @@ struct RootView: View {
         case .automation: AutomationView()
         case .profiles: ProfilesView()
         case .history: HistoryView()
+        case .diagnostics: DiagnosticsLabView()
         case .settings: SettingsView()
         }
     }

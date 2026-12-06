@@ -7,13 +7,20 @@ public struct AppDependencies: Sendable {
     public var environment: any TargetEnvironment
     public var sink: any EventSink
     public var clock: any AutomationClock
+    /// The Diagnostics Lab's Test Window and event poster. Nil where there is no Test Window.
+    public var diagnosticProbe: (any DiagnosticTargetProbe)?
+    public var diagnosticSink: (any DiagnosticEventSink)?
 
     public init(database: SQLiteDatabase, environment: any TargetEnvironment, sink: any EventSink,
-                clock: any AutomationClock = SystemClock()) {
+                clock: any AutomationClock = SystemClock(),
+                diagnosticProbe: (any DiagnosticTargetProbe)? = nil,
+                diagnosticSink: (any DiagnosticEventSink)? = nil) {
         self.database = database
         self.environment = environment
         self.sink = sink
         self.clock = clock
+        self.diagnosticProbe = diagnosticProbe
+        self.diagnosticSink = diagnosticSink
     }
 }
 
@@ -66,6 +73,8 @@ public final class AppModel {
     @ObservationIgnored public let profileRepository: ProfileRepository
     @ObservationIgnored public let historyRepository: HistoryRepository
     @ObservationIgnored public let settingsRepository: SettingsRepository
+    /// The Diagnostics Lab. Shares the database and the emergency stop with automation.
+    @ObservationIgnored public let diagnostics: DiagnosticsModel
     @ObservationIgnored private let environment: any TargetEnvironment
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
     @ObservationIgnored private var lastSessionID: UUID?
@@ -114,6 +123,16 @@ public final class AppModel {
         settingsRepository = SettingsRepository(database: dependencies.database)
         engine = AutomationEngine(environment: dependencies.environment, sink: dependencies.sink,
                                   clock: dependencies.clock, recorder: historyRepository)
+        diagnostics = DiagnosticsModel(database: dependencies.database,
+                                       probe: dependencies.diagnosticProbe ?? UnavailableDiagnosticProbe(),
+                                       sink: dependencies.diagnosticSink ?? UnavailableDiagnosticSink(),
+                                       clock: dependencies.clock)
+        diagnostics.externalBlocker = { [weak self] in
+            guard let self else { return nil }
+            if !self.settings.hasAcceptedUsagePolicy { return "Accept the authorised-use notice first." }
+            if self.isAutomationActive { return "Stop automation before running diagnostics." }
+            return nil
+        }
     }
 
     // MARK: - Lifecycle
@@ -137,6 +156,7 @@ public final class AppModel {
         reloadHistory()
         refreshPermission()
         startObservingEngine()
+        diagnostics.bootstrap()
     }
 
     /// Called when the app is about to quit. Stops every event immediately and records the
@@ -144,6 +164,7 @@ public final class AppModel {
     public func shutdown() {
         engine.killSwitch.trip()
         engine.emergencyStop()
+        diagnostics.shutdown()
         if let id = snapshot.sessionID, snapshot.sessionStartedAt != nil {
             try? historyRepository.log(sessionID: id, level: .warning,
                                        message: "MotionLab quit while the session was running.", at: Date())
@@ -171,7 +192,7 @@ public final class AppModel {
         snapshot = newSnapshot
         lastPhase = newSnapshot.phase
 
-        if newSnapshot.messageSequence != lastMessageSequence, let message = newSnapshot.lastMessage {
+        if newSnapshot.messageSequence > lastMessageSequence, let message = newSnapshot.lastMessage {
             lastMessageSequence = newSnapshot.messageSequence
             liveLog.append(LiveLogLine(id: newSnapshot.messageSequence, date: Date(),
                                        level: newSnapshot.lastMessageLevel, message: message))
@@ -202,9 +223,13 @@ public final class AppModel {
 
     public var isAutomationActive: Bool { snapshot.phase.isActive }
 
+    /// True while automation or a diagnostics session is generating events.
+    public var isAnythingActive: Bool { isAutomationActive || diagnostics.isActive }
+
     /// Why the Start button is disabled, or nil if automation can start.
     public var startBlocker: String? {
         if isAutomationActive { return "Automation is already running." }
+        if diagnostics.isActive { return "A diagnostics session is running." }
         if !settings.hasAcceptedUsagePolicy { return "Accept the authorised-use notice first." }
         if !isPermissionGranted { return "Grant Accessibility permission in Settings." }
         guard let profile = selectedProfile else { return "Choose a profile." }
@@ -224,6 +249,9 @@ public final class AppModel {
         do {
             liveLog.removeAll()
             try await engine.start(profile: profile, target: target, policy: settings.safetyPolicy)
+            // Reflect the run at once (the update stream may lag), so diagnostics cannot start alongside it.
+            let current = await engine.currentSnapshot
+            if current.phase.isActive, !snapshot.phase.isActive { apply(current) }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -241,9 +269,10 @@ public final class AppModel {
         Task { await engine.stop(reason: .userStopped) }
     }
 
-    /// Stops every event synchronously; recording completes asynchronously.
+    /// Stops every event, automation and diagnostics alike, synchronously; recording completes asynchronously.
     public func emergencyStop() {
         engine.emergencyStop()
+        diagnostics.emergencyStop()
     }
 
     // MARK: - Targets and permission

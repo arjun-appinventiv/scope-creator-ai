@@ -25,6 +25,7 @@ dist-ssr
 
 # MotionLab (Swift)
 MotionLab/.build/
+MotionLab/.build-linux/
 MotionLab/.swiftpm/
 MotionLab/build/
 MotionLab/*.xcodeproj/xcuserdata/

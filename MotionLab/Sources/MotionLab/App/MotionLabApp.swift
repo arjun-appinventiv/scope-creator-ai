@@ -23,6 +23,15 @@ struct MotionLabApp: App {
             AutomationCommands(model: appDelegate.model)
         }
 
+        // The Diagnostics Lab's dedicated target. Diagnostics events are only ever sent here.
+        Window("MotionLab Test Window", id: "test-window") {
+            TestWindowView(probe: appDelegate.testWindowProbe)
+                .environment(appDelegate.model)
+                .preferredColorScheme(.dark)
+                .tint(Theme.accent)
+        }
+        .defaultSize(width: 900, height: 600)
+
         // Always-visible status item: automation is never hidden from the user.
         MenuBarExtra {
             MenuBarContent()
@@ -57,7 +66,8 @@ struct MenuBarLabel: View {
     let model: AppModel
 
     var body: some View {
-        Image(systemName: model.isAutomationActive ? "cursorarrow.motionlines.click" : "cursorarrow.rays")
+        Image(systemName: model.isAutomationActive ? "cursorarrow.motionlines.click"
+              : model.diagnostics.isActive ? "waveform.path.ecg" : "cursorarrow.rays")
     }
 }
 
@@ -68,6 +78,9 @@ struct MenuBarContent: View {
         Text("MotionLab: \(model.snapshot.phase.detailLabel)")
         if let target = model.snapshot.target, model.isAutomationActive {
             Text("Target: \(target.name)")
+        }
+        if model.diagnostics.isActive {
+            Text("Diagnostics: \(model.diagnostics.snapshot.phase.label)")
         }
         Divider()
         if model.isAutomationActive {

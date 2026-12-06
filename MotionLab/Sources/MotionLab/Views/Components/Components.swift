@@ -140,8 +140,8 @@ struct EmergencyStopButton: View {
                 .padding(.vertical, compact ? 3 : 12)
                 .frame(maxWidth: compact ? nil : .infinity)
         }
-        .buttonStyle(StopButtonStyle(compact: compact, active: model.isAutomationActive))
-        .help("Stops all automation immediately (⌘. in MotionLab, ⌃⌥⌘. anywhere)")
+        .buttonStyle(StopButtonStyle(compact: compact, active: model.isAnythingActive))
+        .help("Stops all automation and diagnostics immediately (⌘. in MotionLab, ⌃⌥⌘. anywhere)")
         .accessibilityLabel("Emergency stop")
     }
 }

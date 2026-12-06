@@ -22,6 +22,7 @@ dependencies.
 | **Scheduler** | Session duration, number of sessions (1 to 100), pause between sessions, manual start/pause/resume/stop. Runs are always finite |
 | **Profiles** | Any number of named profiles with mouse, keyboard and schedule settings and an optional remembered target app. Create, edit, duplicate, delete |
 | **Activity history** | SQLite: start/end time, active duration, event counts, withheld keystrokes, profile, target, outcome, and a per-session log of errors and interruptions. Filter, inspect, delete |
+| **Diagnostics Lab** | A dedicated **Test Window** inside MotionLab. Generates tagged mouse moves, clicks, scrolls and keystrokes into that window only, captures what the window actually receives, and keeps the generated-event and received-event logs separately in SQLite. Live counts and millisecond timestamps, delivery rate, processing latency (mean, median, p95), missing, rejected, failed and duplicate events, four charts and a session history |
 | **Safety** | Emergency STOP button (always visible), ⌘. in the app, ⌃⌥⌘. from anywhere, immediate stop when the target quits, events suspended the instant the target leaves the foreground, floating non-activating controls, menu bar status item, optional stop-on-physical-input, denylist of sensitive apps |
 
 ## Requirements
@@ -96,6 +97,7 @@ cd MotionLab && scripts/build-app.sh && open build/MotionLab.app
 | No hidden operation | Status in the toolbar, a banner on every screen, a floating panel and a menu bar item while running |
 | No background or automatic startup | Nothing starts automatically. Closing the window quits the app. Quitting trips the kill switch and records the running session as `MotionLab quit`. "Open at login" is off by default, only changes when you flip it, and never starts automation |
 | Not disguised | Every event carries `0x4D4F544E4C4142` ("MOTNLAB") in `kCGEventSourceUserData`. Mouse and key timing is regular and visibly synthetic |
+| Diagnostics stay in MotionLab | Diagnostics events target only MotionLab's own Test Window. Pointer events are posted only after `CGWindowList` confirms the Test Window is the frontmost window at that point (otherwise the event is *rejected*, never posted); keystrokes go to MotionLab's own process. The session ends if the window closes, or stays inactive for 5 s. The global STOP, ⌘. and ⌃⌥⌘. stop diagnostics too, and automation and diagnostics can never run at the same time |
 | Sensitive apps refused | Password managers, Keychain Access, System Settings, loginwindow and SecurityAgent are never offered and are rejected by the engine |
 
 ## Architecture
@@ -107,18 +109,19 @@ MotionLab/
 ├── Sources/
 │   ├── CSQLite/                  SQLite module map (Linux only; macOS uses the SDK's SQLite3)
 │   ├── MotionLabCore/            Platform-independent, fully unit-tested
-│   │   ├── Models/               AutomationProfile, SessionRecord, EngineSnapshot, AppSettings
-│   │   ├── Persistence/          SQLiteDatabase wrapper, migrations, repositories
-│   │   ├── Automation/           AutomationEngine (actor), MotionPathGenerator, KeystrokePlanner, KillSwitch, protocols
-│   │   ├── Services/             Formatting, TargetMatcher, HistoryFilter, TargetSafetyList
-│   │   └── ViewModels/           AppModel (@Observable root model), ProfileEditorModel
+│   │   ├── Models/               AutomationProfile, SessionRecord, EngineSnapshot, AppSettings, DiagnosticsModels
+│   │   ├── Persistence/          SQLiteDatabase wrapper, migrations, repositories, DiagnosticsRepository
+│   │   ├── Automation/           AutomationEngine and DiagnosticsEngine (actors), MotionPathGenerator, KeystrokePlanner, KillSwitch, protocols
+│   │   ├── Services/             Formatting, TargetMatcher, HistoryFilter, TargetSafetyList, DiagnosticsAggregator
+│   │   └── ViewModels/           AppModel (@Observable root model), ProfileEditorModel, DiagnosticsModel
 │   ├── MotionLabMac/             macOS adapters (Services layer)
 │   │   ├── MacTargetEnvironment  Accessibility + CGWindowList: frontmost app, window frame, focus, activation
 │   │   ├── MacEventSink          CGEvent posting with the synthetic marker
+│   │   ├── DiagnosticsMac        Test Window probe and the tagged diagnostics event poster
 │   │   └── SystemServices        Accessibility permission, login item, hotkey and physical-input monitors
 │   └── MotionLab/                The app
 │       ├── App/                  @main App, AppDelegate (lifecycle, monitors, floating panel)
-│       └── Views/                Dashboard, Automation, Profiles, History, Settings, components
+│       └── Views/                Dashboard, Automation, Profiles, History, Diagnostics Lab, Test Window, Settings, components
 ├── Tests/MotionLabCoreTests/     Swift Testing (runs with Xcode or the Command Line Tools alone)
 ├── Packaging/                    Info.plist, entitlements
 └── scripts/                      build-app.sh, package-dmg.sh
@@ -135,7 +138,8 @@ the `SessionRecorder` protocol, implemented by `HistoryRepository` (SQLite).
 
 **Database.** `~/Library/Application Support/MotionLab/motionlab.sqlite` (WAL). Tables: `profiles` (JSON
 payload), `sessions`, `session_log` (cascade delete), `settings`. Schema version is tracked with
-`PRAGMA user_version`. At launch, sessions left open by a crash or force quit are closed and marked
+`PRAGMA user_version`; version 2 adds `diag_sessions`, `diag_generated` and `diag_received` for the
+Diagnostics Lab (existing data is kept). At launch, sessions left open by a crash or force quit are closed and marked
 *Interrupted (recovered)*.
 
 ## Design decisions (ambiguous requirements)
@@ -152,13 +156,47 @@ payload), `sessions`, `session_log` (cascade delete), `settings`. Schema version
 - **Session duration** is active time. Time paused or with the target in the background does not count.
 - **Dashboard totals** come from finished sessions in SQLite plus the live counters of the session in progress.
   "Completed sessions" counts sessions that ran to their full duration.
-- **No clicks or scrolling.** The requirement is pointer movement and keystrokes. Random clicks in a test app
-  can trigger destructive actions, so they are deliberately not implemented.
+- **No clicks or scrolling in automation.** Automation profiles generate pointer movement and keystrokes only.
+  Random clicks in a test app can trigger destructive actions, so they are deliberately not implemented there.
+  The Diagnostics Lab does generate clicks and scrolls, but only into MotionLab's own Test Window.
 - **Return and Tab** are skipped by default so typing tests cannot submit forms or move focus.
 - **Not sandboxed.** Posting events to other apps and reading their Accessibility tree is impossible in the
   App Sandbox, so MotionLab is distributed outside the Mac App Store (Developer ID).
 - **Xcode project generated by XcodeGen** rather than a hand-maintained `.pbxproj`, so it is reproducible and
   reviewable. `Package.swift` also opens directly in Xcode.
+
+## Diagnostics Lab
+
+Open **Diagnostics Lab** in the sidebar, choose the event types, duration (5 s to 10 min), rate (1 to 60
+events per second) and settle time, then **Start Session**. The Test Window opens and must stay in front.
+
+**How it works.** The `DiagnosticsEngine` actor cycles through the selected event types at a fixed rate.
+Each event carries a tag in `kCGEventSourceUserData`: `"MLDG"` in the high 32 bits and the event's sequence
+number in the low 32 bits. Every attempt is written to the **generated-event log** (`diag_generated`) as
+*posted*, *rejected* (withheld by a safety check, such as the Test Window being inactive or covered) or
+*failed* (macOS refused the event). Independently, the Test Window's capture view records every mouse move,
+click, scroll and key it actually receives, tagged or not, in the **received-event log** (`diag_received`).
+Received events are written in batches every 0.5 s and only while a session is collecting.
+
+**Metrics** (`DiagnosticsAggregator`, computed from the two logs):
+
+| Metric | Definition |
+|---|---|
+| Delivery rate | Posted events that were received / posted events |
+| Processing latency | Receipt time in the Test Window minus generation time, per delivered event; mean, median, p95, min, max |
+| Missing | Posted, never received. During a live session, events younger than 2 s count as *in flight* instead |
+| Rejected / failed | From the generated-event log, as above |
+| Duplicates | A tag received more than once, or a tag from no posted event |
+| Independent input | Untagged events, for example your own mouse movement |
+
+Received events are matched to generated events by tag. If a session received no tagged events at all
+(the tag was stripped somewhere), untagged events are matched in order, per type, within 1 s; this is
+reported separately as *delivered by order*. After generation ends, the window keeps listening for the
+settle time so late events are not counted as missing.
+
+**Charts**: posted vs delivered by type, events per second (generated and received), latency over time with
+the mean, and the outcome of generated events. **Session history** lists every session with its start and
+end timestamps, counts, delivery rate and outcome; select one to see its full report. There is no export.
 
 ## Testing
 
@@ -166,11 +204,16 @@ payload), `sessions`, `session_log` (cascade delete), `settings`. Schema version
 cd MotionLab && swift test
 ```
 
-69 tests cover models and validation, the SQLite layer (CRUD, migrations, transactions, crash recovery,
+98 tests cover models and validation, the SQLite layer (CRUD, migrations, transactions, crash recovery,
 persistence across reopen), path generation (bounds, curvature, determinism), keystroke planning, the
 focus policy, and the engine end to end: start/pause/resume/stop, emergency stop, overlapping runs,
 target quit, focus loss with and without grace, permission revoked mid-run, password fields, secure input,
 multi-session scheduling, and the app model (dashboard metrics, profiles, settings, shutdown, recovery).
+29 of them cover the Diagnostics Lab: the tag format, the aggregator (tag and order matching, latency,
+missing, in flight, rejected, failed, duplicates, independent input, per-type stats, timeline), the
+diagnostics tables and migration from version 1, and the engine against a loopback Test Window (dropped,
+failed and obstructed events, window inactive or closed, user stop, emergency stop, overlap refusal,
+crash recovery, and that automation and diagnostics exclude each other).
 See [TEST_RESULTS.md](TEST_RESULTS.md).
 
 ## Packaging and distribution
@@ -215,6 +258,7 @@ Notes:
 | Nothing continues after exit | Quit MotionLab mid-run: movement stops; the session is recorded as *MotionLab quit* |
 | Password safety | Focus a password field (for example in a browser login form) with a keyboard profile: no characters appear; *Withheld* rises |
 | Target loss | Click another app mid-run: events stop at once; after the grace period the session ends as *Target lost focus* |
+| Diagnostics Lab | Start a 20 s session at 10 events/s: the Test Window counts rise, the delivery rate is near 100% and latency is a few ms. Click another app mid-session: events become *rejected* and the session ends as *Test Window inactive* after 5 s. Press ⌃⌥⌘.: the session ends as *Emergency stop* |
 
 ## Troubleshooting
 

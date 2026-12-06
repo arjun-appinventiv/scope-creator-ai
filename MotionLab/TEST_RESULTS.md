@@ -5,8 +5,10 @@ with full Xcode; Swift Testing also ships with the Command Line Tools and the Li
 
 | Platform | Toolchain | Result |
 |---|---|---|
-| macOS 26.3.1, Apple silicon | Swift 6.1.2 (Command Line Tools) | **69 tests passed** |
-| Linux (Ubuntu 24.04) | Swift 6.0.3 | **69 tests passed** (5 consecutive runs green) |
+| macOS 26.3.1, Apple silicon | Swift 6.1.2 (Command Line Tools) | **98 tests passed** (3 consecutive runs green) |
+| Linux (Ubuntu 24.04) | Swift 6.0.3 | **98 tests passed** (4 consecutive runs green) |
+
+98 = the original 69 (unchanged) + 29 for the Diagnostics Lab.
 
 Swift 6 language mode with strict concurrency checking on both. 2026-12-06.
 
@@ -17,9 +19,10 @@ Swift 6 language mode with strict concurrency checking on both. 2026-12-06.
 | `MotionLabCore` (models, SQLite persistence, automation engine, scheduler, safety policy, view models) | Yes | Compiled in Swift 6 mode and unit-tested (below) |
 | `MotionLabMac` (Core Graphics posting, Accessibility focus checks, hotkey, login item) | Compiles on macOS | `swift build`, no errors or warnings |
 | `MotionLab` app (SwiftUI views, app delegate) | Builds, signs, launches | `scripts/build-app.sh`; launched, database created and seeded, quit cleanly |
+| Diagnostics Lab (Test Window, Lab screen, charts) | Builds with no warnings; schema migration verified | Relaunched against the existing version 1 database: migrated to version 2, the three `diag_` tables created, both profiles kept, quit cleanly |
 
-Not yet checked by hand: generating events in a real target app (needs Accessibility permission granted
-interactively). See the README checklist, "Verifying on a Mac".
+Not yet checked by hand: generating events in a real target app or the Test Window (needs Accessibility
+permission granted interactively). See the README checklist, "Verifying on a Mac".
 
 ## Bugs found and fixed by the tests
 
@@ -30,7 +33,12 @@ interactively). See the README checklist, "Verifying on a Mac".
    to the reloaded copy (the editor would always show "Unsaved changes"). Fixed by storing whole
    milliseconds (`testProfileCRUD`).
 
-3. **macOS-only compile errors** (CGRect geometry needs `import CoreGraphics` on macOS; a main-actor
+3. **The model learned about a newly started run only from the update stream**, so for a moment after
+   Start it still looked idle and the other mode (automation or diagnostics) could have been started too.
+   Both models now take the engine's state directly when start returns
+   (`automationAndDiagnosticsAreMutuallyExclusive`, `fullSessionThroughTheModel`).
+
+4. **macOS-only compile errors** (CGRect geometry needs `import CoreGraphics` on macOS; a main-actor
    isolation error in the hotkey monitor) and a `build-app.sh` failure under macOS's bash 3.2.
 
 ## Individual results
@@ -105,4 +113,38 @@ passed  PersistenceTests.testSessionLifecycleAndSummary
 passed  PersistenceTests.testSettingsRoundTrip
 passed  PersistenceTests.testTransactionRollsBack
 passed  TargetSafetyListTests.testSensitiveAppsAreRefused
+```
+
+Diagnostics Lab (Swift Testing names):
+
+```
+passed  Diagnostics models / tagRoundTrip(sequence:)  [4 arguments]
+passed  Diagnostics models / foreignTagsAreNotDecoded
+passed  Diagnostics models / planValidationAndClamping
+passed  Diagnostics models / eventTimestampsHaveMilliseconds
+passed  Diagnostics aggregator / matchesByTagAndMeasuresLatency
+passed  Diagnostics aggregator / rejectedFailedDuplicatesAndIndependentInput
+passed  Diagnostics aggregator / untaggedEventsAreMatchedInOrderOnlyWithoutTags
+passed  Diagnostics aggregator / recentUnmatchedEventsAreInFlightWhileLive
+passed  Diagnostics aggregator / perKindStatsAndTimeline
+passed  Diagnostics aggregator / emptyReport
+passed  Diagnostics repository / logsAreStoredSeparatelyAndCompared
+passed  Diagnostics repository / recoveryAndPlanPersistence
+passed  Diagnostics repository / migrationKeepsExistingData
+passed  Diagnostics engine / generatesEveryKindAndEveryEventIsDelivered
+passed  Diagnostics engine / droppedEventsAreReportedMissing
+passed  Diagnostics engine / failingSinkIsRecordedAsFailed
+passed  Diagnostics engine / obstructedEventsAreRejectedNotFailed
+passed  Diagnostics engine / inactiveWindowRejectsEventsThenEnds
+passed  Diagnostics engine / closedWindowEndsTheSession
+passed  Diagnostics engine / emergencyStopHaltsImmediately
+passed  Diagnostics engine / userStopEndsEarly
+passed  Diagnostics engine / refusesOverlapsInvalidPlansAndMissingPermission
+passed  Diagnostics engine / inactiveWindowIsActivatedBeforeStarting
+passed  Diagnostics model / fullSessionThroughTheModel
+passed  Diagnostics model / eventsOutsideASessionAreShownButNotStored
+passed  Diagnostics model / automationAndDiagnosticsAreMutuallyExclusive
+passed  Diagnostics model / globalEmergencyStopStopsDiagnostics
+passed  Diagnostics model / shutdownRecordsTheSessionAsInterrupted
+passed  Diagnostics model / crashedSessionsAreRecoveredAtLaunch
 ```

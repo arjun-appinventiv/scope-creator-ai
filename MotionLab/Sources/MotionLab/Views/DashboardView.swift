@@ -66,7 +66,9 @@ struct DashboardView: View {
                             .buttonStyle(.link)
                     }
                 }
-                if let blocker = model.startBlocker, !model.isAutomationActive {
+                if !model.isPermissionGranted {
+                    PermissionCallout()
+                } else if let blocker = model.startBlocker, !model.isAutomationActive {
                     Label(blocker, systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(.secondary)

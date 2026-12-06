@@ -73,7 +73,9 @@ struct DiagnosticsLabView: View {
                         .disabled(blocker(model) != nil)
                     }
                 }
-                if let blocker = blocker(model), !model.isActive {
+                if !app.isPermissionGranted {
+                    PermissionCallout()
+                } else if let blocker = blocker(model), !model.isActive {
                     Label(blocker, systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(Theme.warning)

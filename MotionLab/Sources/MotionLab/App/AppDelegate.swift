@@ -58,6 +58,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await model.refreshTargets() }
         syncSafetyMonitors()
         observeModel()
+        startPermissionPolling()
+    }
+
+    /// Re-checks Accessibility permission every second while it is missing, so the app unlocks as soon
+    /// as the user switches MotionLab on in System Settings, without a relaunch or a window switch.
+    private func startPermissionPolling() {
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.model.isPermissionGranted else { return }
+                self.model.refreshPermission()
+            }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

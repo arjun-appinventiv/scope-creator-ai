@@ -15,6 +15,25 @@ public enum AccessibilityPermission {
         _ = AXIsProcessTrustedWithOptions(options)
     }
 
+    /// Clears MotionLab's Accessibility entry and asks again.
+    ///
+    /// A locally built (ad-hoc signed) copy is identified by a hash of that exact build, so after a
+    /// rebuild the old entry in System Settings can look enabled but no longer applies. Resetting the
+    /// app's own entry and requesting again fixes that. Only MotionLab's own entry is touched.
+    @MainActor
+    public static func resetAndRequest() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "dev.motionlab.MotionLab"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = ["reset", "Accessibility", bundleID]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        process.waitUntilExit()
+        request()
+        openSystemSettings()
+    }
+
     @MainActor
     public static func openSystemSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {

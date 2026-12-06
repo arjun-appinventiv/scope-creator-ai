@@ -25,11 +25,14 @@ struct SettingsView: View {
                     }
                     Button("Open System Settings") { AccessibilityPermission.openSystemSettings() }
                     Button("Check Again") { model.refreshPermission() }
+                    Button("Reset and Grant Again") { AccessibilityPermission.resetAndRequest() }
+                        .help("Use this if MotionLab is switched on in System Settings but still shows Not granted. "
+                              + "A rebuilt copy needs its permission granted again.")
                 }
             } header: {
                 Text("Permissions")
             } footer: {
-                Text("Accessibility permission lets MotionLab post test events, read the target window's position, and check what has keyboard focus so it never types into a password field.")
+                Text("Accessibility permission lets MotionLab post test events, read the target window's position, and check what has keyboard focus so it never types into a password field. Each locally rebuilt copy of MotionLab must be granted permission again.")
             }
 
             Section {

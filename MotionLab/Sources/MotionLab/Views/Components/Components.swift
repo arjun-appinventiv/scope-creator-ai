@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import MotionLabCore
+import MotionLabMac
 import SwiftUI
 
 enum Theme {
@@ -141,7 +142,9 @@ struct EmergencyStopButton: View {
                 .frame(maxWidth: compact ? nil : .infinity)
         }
         .buttonStyle(StopButtonStyle(compact: compact, active: model.isAnythingActive))
-        .help("Stops all automation and diagnostics immediately (⌘. in MotionLab, ⌃⌥⌘. anywhere)")
+        .help(model.isAnythingActive
+              ? "Stops all automation and diagnostics immediately (⌘. in MotionLab, ⌃⌥⌘. anywhere)"
+              : "Nothing is running. STOP takes effect once automation or diagnostics is running.")
         .accessibilityLabel("Emergency stop")
     }
 }
@@ -160,6 +163,36 @@ private struct StopButtonStyle: ButtonStyle {
             .shadow(color: Theme.danger.opacity(active ? 0.45 : 0), radius: compact ? 4 : 12)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// Shown wherever Start is blocked by missing Accessibility permission, with the fix one click away.
+/// Disappears by itself as soon as permission is granted (the app checks every second).
+struct PermissionCallout: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("MotionLab needs Accessibility permission to send test events.",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(Theme.warning)
+            Text("Click Grant Access, then turn on MotionLab in System Settings > Privacy & Security > "
+                 + "Accessibility. If MotionLab is already listed and switched on but this message stays, "
+                 + "the entry belongs to an older build: click Reset and Grant Again.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Grant Access…") {
+                    AccessibilityPermission.request()
+                    AccessibilityPermission.openSystemSettings()
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Reset and Grant Again") { AccessibilityPermission.resetAndRequest() }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

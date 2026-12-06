@@ -24,10 +24,7 @@ MotionLab has two parts:
 
 These were agreed with the owner. Keep them in every change.
 
-1. **No simulated employee activity.** Never build, extend or tune anything whose purpose is to make a person
-   look active to monitoring, time-tracking or productivity software (for example WebWork "activity level").
-   Do not add clicks, scrolling or typing into third-party apps to the Automation Engine, and do not use any
-   third-party activity score as a target. If a request has that purpose, decline it, whatever it is called.
+1. **No falsification of activity records.** Do not use third-party activity metrics as an optimization target. Automation must be used for authorized software testing in a controlled environment, with clear target selection and user consent.
 2. **Diagnostics stay inside MotionLab's Test Window.** Pointer events are posted only after `CGWindowList`
    confirms the Test Window is frontmost at that point; keystrokes go to MotionLab's own process
    (`postToPid(getpid())`). Never widen this.

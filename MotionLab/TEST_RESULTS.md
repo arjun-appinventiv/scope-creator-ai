@@ -1,21 +1,25 @@
 # MotionLab test results
 
-Run: `swift test` in the Swift 6.0.3 Linux toolchain (`swift:6.0-noble`), Swift 6 language mode,
-strict concurrency checking. 2026-12-06.
+Framework: Swift Testing (`import Testing`). The suite was ported from XCTest because XCTest ships only
+with full Xcode; Swift Testing also ships with the Command Line Tools and the Linux toolchain.
 
-**Result: 69 tests, 0 failures.** The suite was also run 5 times in a row to check for flakiness: 5/5 green.
+| Platform | Toolchain | Result |
+|---|---|---|
+| macOS 26.3.1, Apple silicon | Swift 6.1.2 (Command Line Tools) | **69 tests passed** |
+| Linux (Ubuntu 24.04) | Swift 6.0.3 | **69 tests passed** (5 consecutive runs green) |
+
+Swift 6 language mode with strict concurrency checking on both. 2026-12-06.
 
 ## Scope
 
 | Layer | Verified here | How |
 |---|---|---|
 | `MotionLabCore` (models, SQLite persistence, automation engine, scheduler, safety policy, view models) | Yes | Compiled in Swift 6 mode and unit-tested (below) |
-| `MotionLabMac` (Core Graphics posting, Accessibility focus checks, hotkey, login item) | Syntax only | `swiftc -parse`; needs a Mac to type-check and run |
-| `MotionLab` app (SwiftUI views, app delegate) | Syntax only | `swiftc -parse`; needs a Mac to type-check and run |
+| `MotionLabMac` (Core Graphics posting, Accessibility focus checks, hotkey, login item) | Compiles on macOS | `swift build`, no errors or warnings |
+| `MotionLab` app (SwiftUI views, app delegate) | Builds, signs, launches | `scripts/build-app.sh`; launched, database created and seeded, quit cleanly |
 
-The macOS-specific layers depend on AppKit, SwiftUI, ApplicationServices and Carbon, which do not
-exist on Linux. Run `swift test` and `scripts/build-app.sh` on a Mac to complete verification (see README,
-"Verifying on a Mac").
+Not yet checked by hand: generating events in a real target app (needs Accessibility permission granted
+interactively). See the README checklist, "Verifying on a Mac".
 
 ## Bugs found and fixed by the tests
 
@@ -25,6 +29,9 @@ exist on Linux. Run `swift test` and `scripts/build-app.sh` on a Mac to complete
 2. **Profile timestamps lost precision in the JSON round trip**, so a saved profile never compared equal
    to the reloaded copy (the editor would always show "Unsaved changes"). Fixed by storing whole
    milliseconds (`testProfileCRUD`).
+
+3. **macOS-only compile errors** (CGRect geometry needs `import CoreGraphics` on macOS; a main-actor
+   isolation error in the hotkey monitor) and a `build-app.sh` failure under macOS's bash 3.2.
 
 ## Individual results
 

@@ -15,8 +15,8 @@ if [[ "${UNIVERSAL:-0}" == "1" ]]; then
 fi
 
 echo "==> Building ($CONFIG)"
-swift build -c "$CONFIG" --product MotionLab "${ARCH_FLAGS[@]}"
-BIN_DIR="$(swift build -c "$CONFIG" --product MotionLab "${ARCH_FLAGS[@]}" --show-bin-path)"
+swift build -c "$CONFIG" --product MotionLab ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
+BIN_DIR="$(swift build -c "$CONFIG" --product MotionLab ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
 
 APP="build/MotionLab.app"
 echo "==> Assembling $APP"

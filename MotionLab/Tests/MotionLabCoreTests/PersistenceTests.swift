@@ -1,53 +1,55 @@
-import XCTest
+import Foundation
+import Testing
 @testable import MotionLabCore
 
-final class PersistenceTests: XCTestCase {
+@Suite("SQLite persistence")
+struct PersistenceTests {
     private func makeDatabase() throws -> SQLiteDatabase {
         try DatabaseLocation.openInMemory()
     }
 
-    func testMigrationIsIdempotent() throws {
+    @Test func migrationIsIdempotent() throws {
         let db = try makeDatabase()
-        XCTAssertEqual(db.userVersion, Migrations.currentVersion)
+        #expect(db.userVersion == Migrations.currentVersion)
         try Migrations.migrate(db)
-        XCTAssertEqual(db.userVersion, Migrations.currentVersion)
+        #expect(db.userVersion == Migrations.currentVersion)
     }
 
-    func testProfileCRUD() throws {
+    @Test func profileCRUD() throws {
         let repo = ProfileRepository(database: try makeDatabase())
-        XCTAssertTrue(try repo.seedDefaultsIfEmpty())
-        XCTAssertFalse(try repo.seedDefaultsIfEmpty())
-        XCTAssertEqual(try repo.count(), 2)
+        #expect(try repo.seedDefaultsIfEmpty())
+        #expect(try !repo.seedDefaultsIfEmpty())
+        #expect(try repo.count() == 2)
 
         var profile = AutomationProfile(name: "Custom")
         profile.mouse.pattern = .straight
         profile.schedule.sessionCount = 4
         let stored = try repo.save(profile)
-        XCTAssertEqual(try repo.profile(id: profile.id), stored)
+        #expect(try repo.profile(id: profile.id) == stored)
 
         var edited = stored
         edited.name = "Custom Renamed"
         edited.keyboard.isEnabled = true
         try repo.save(edited)
-        let loaded = try XCTUnwrap(repo.profile(id: profile.id))
-        XCTAssertEqual(loaded.name, "Custom Renamed")
-        XCTAssertTrue(loaded.keyboard.isEnabled)
-        XCTAssertEqual(try repo.count(), 3)
+        let loaded = try #require(try repo.profile(id: profile.id))
+        #expect(loaded.name == "Custom Renamed")
+        #expect(loaded.keyboard.isEnabled)
+        #expect(try repo.count() == 3)
 
         try repo.delete(id: profile.id)
-        XCTAssertNil(try repo.profile(id: profile.id))
-        XCTAssertEqual(try repo.all().map(\.name), ["Gentle Curves", "Typing Smoke Test"])
+        #expect(try repo.profile(id: profile.id) == nil)
+        #expect(try repo.all().map(\.name) == ["Gentle Curves", "Typing Smoke Test"])
     }
 
-    func testSaveClampsValues() throws {
+    @Test func saveClampsValues() throws {
         let repo = ProfileRepository(database: try makeDatabase())
         var profile = AutomationProfile(name: "Clamp")
         profile.schedule.sessionCount = 0
         let stored = try repo.save(profile)
-        XCTAssertEqual(stored.schedule.sessionCount, 1)
+        #expect(stored.schedule.sessionCount == 1)
     }
 
-    func testSessionLifecycleAndSummary() throws {
+    @Test func sessionLifecycleAndSummary() throws {
         let repo = HistoryRepository(database: try makeDatabase())
         let first = SessionRecord(profileID: UUID(), profileName: "P", targetName: "TextEdit",
                                   targetBundleIdentifier: "com.apple.TextEdit", startedAt: Date(timeIntervalSince1970: 1_000))
@@ -71,21 +73,19 @@ final class PersistenceTests: XCTestCase {
         try repo.sessionStarted(running)
         try repo.sessionCheckpoint(id: running.id, duration: 3, counters: SessionCounters(mouseEvents: 999))
 
-        let summary = try repo.summary()
-        XCTAssertEqual(summary, HistorySummary(totalSessions: 2, completedSessions: 1, interruptedSessions: 1,
-                                               totalMouseEvents: 105, totalKeyboardEvents: 21, totalActiveTime: 70))
+        #expect(try repo.summary() == HistorySummary(totalSessions: 2, completedSessions: 1, interruptedSessions: 1,
+                                                     totalMouseEvents: 105, totalKeyboardEvents: 21, totalActiveTime: 70))
 
-        let sessions = try repo.sessions()
-        XCTAssertEqual(sessions.map(\.id), [running.id, second.id, first.id])
-        let loaded = try XCTUnwrap(repo.session(id: first.id))
-        XCTAssertEqual(loaded.counters, SessionCounters(mouseEvents: 100, keyboardEvents: 20, blockedKeystrokes: 2))
-        XCTAssertEqual(loaded.endReason, .completed)
-        XCTAssertEqual(loaded.duration, 60)
-        XCTAssertEqual(try repo.session(id: second.id)?.errorMessage, "lost")
-        XCTAssertEqual(try repo.logEntries(sessionID: first.id).map(\.message), ["focus lost"])
+        #expect(try repo.sessions().map(\.id) == [running.id, second.id, first.id])
+        let loaded = try #require(try repo.session(id: first.id))
+        #expect(loaded.counters == SessionCounters(mouseEvents: 100, keyboardEvents: 20, blockedKeystrokes: 2))
+        #expect(loaded.endReason == .completed)
+        #expect(loaded.duration == 60)
+        #expect(try repo.session(id: second.id)?.errorMessage == "lost")
+        #expect(try repo.logEntries(sessionID: first.id).map(\.message) == ["focus lost"])
     }
 
-    func testFinishedSessionIsNotOverwritten() throws {
+    @Test func finishedSessionIsNotOverwritten() throws {
         let repo = HistoryRepository(database: try makeDatabase())
         let record = SessionRecord(profileID: nil, profileName: "P", targetName: "T", targetBundleIdentifier: nil,
                                    startedAt: Date())
@@ -94,25 +94,25 @@ final class PersistenceTests: XCTestCase {
                                  reason: .appTerminated, errorMessage: nil)
         try repo.sessionFinished(id: record.id, endedAt: Date(), duration: 9, counters: SessionCounters(),
                                  reason: .emergencyStop, errorMessage: nil)
-        XCTAssertEqual(try repo.session(id: record.id)?.endReason, .appTerminated)
+        #expect(try repo.session(id: record.id)?.endReason == .appTerminated)
     }
 
-    func testCrashRecoveryClosesOpenSessions() throws {
+    @Test func crashRecoveryClosesOpenSessions() throws {
         let repo = HistoryRepository(database: try makeDatabase())
         let record = SessionRecord(profileID: nil, profileName: "P", targetName: "T", targetBundleIdentifier: nil,
                                    startedAt: Date(timeIntervalSince1970: 500))
         try repo.sessionStarted(record)
         try repo.sessionCheckpoint(id: record.id, duration: 12, counters: SessionCounters(mouseEvents: 7))
-        XCTAssertEqual(try repo.recoverUnfinishedSessions(), 1)
-        XCTAssertEqual(try repo.recoverUnfinishedSessions(), 0)
-        let recovered = try XCTUnwrap(repo.session(id: record.id))
-        XCTAssertEqual(recovered.endReason, .crashRecovered)
-        XCTAssertEqual(recovered.endedAt, Date(timeIntervalSince1970: 512))
-        XCTAssertEqual(recovered.counters.mouseEvents, 7)
-        XCTAssertEqual(try repo.logEntries(sessionID: record.id).first?.level, .error)
+        #expect(try repo.recoverUnfinishedSessions() == 1)
+        #expect(try repo.recoverUnfinishedSessions() == 0)
+        let recovered = try #require(try repo.session(id: record.id))
+        #expect(recovered.endReason == .crashRecovered)
+        #expect(recovered.endedAt == Date(timeIntervalSince1970: 512))
+        #expect(recovered.counters.mouseEvents == 7)
+        #expect(try repo.logEntries(sessionID: record.id).first?.level == .error)
     }
 
-    func testDeleteCascadesToLog() throws {
+    @Test func deleteCascadesToLog() throws {
         let db = try makeDatabase()
         let repo = HistoryRepository(database: db)
         let record = SessionRecord(profileID: nil, profileName: "P", targetName: "T", targetBundleIdentifier: nil,
@@ -122,22 +122,22 @@ final class PersistenceTests: XCTestCase {
         try repo.sessionFinished(id: record.id, endedAt: Date(), duration: 1, counters: SessionCounters(),
                                  reason: .completed, errorMessage: nil)
         try repo.clearFinished()
-        XCTAssertTrue(try repo.sessions().isEmpty)
-        XCTAssertEqual(try db.query("SELECT COUNT(*) AS n FROM session_log;").first?.int("n"), 0)
+        #expect(try repo.sessions().isEmpty)
+        #expect(try db.query("SELECT COUNT(*) AS n FROM session_log;").first?.int("n") == 0)
     }
 
-    func testSettingsRoundTrip() throws {
+    @Test func settingsRoundTrip() throws {
         let repo = SettingsRepository(database: try makeDatabase())
-        XCTAssertEqual(repo.load(), AppSettings())
+        #expect(repo.load() == AppSettings())
         let settings = AppSettings(hasAcceptedUsagePolicy: true, focusLossGracePeriod: 3, emergencyHotkeyEnabled: false,
                                    stopOnPhysicalInput: true, showFloatingControls: false, launchAtLogin: false,
                                    lastProfileID: UUID())
         try repo.save(settings)
-        XCTAssertEqual(repo.load(), settings)
+        #expect(repo.load() == settings)
     }
 
     /// Acceptance: "Session history persists after restarting the application."
-    func testHistoryAndProfilesPersistAcrossReopen() throws {
+    @Test func historyAndProfilesPersistAcrossReopen() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -159,22 +159,24 @@ final class PersistenceTests: XCTestCase {
         }
 
         let reopened = try DatabaseLocation.open(at: url)
-        XCTAssertEqual(try HistoryRepository(database: reopened).session(id: sessionID)?.counters.mouseEvents, 42)
-        XCTAssertEqual(try ProfileRepository(database: reopened).profile(id: profileID)?.name, "Persisted")
+        #expect(try HistoryRepository(database: reopened).session(id: sessionID)?.counters.mouseEvents == 42)
+        #expect(try ProfileRepository(database: reopened).profile(id: profileID)?.name == "Persisted")
     }
 
-    func testTransactionRollsBack() throws {
+    @Test func transactionRollsBack() throws {
         let db = try makeDatabase()
         struct Boom: Error {}
-        XCTAssertThrowsError(try db.transaction {
-            try db.run("INSERT INTO settings (key, value) VALUES ('a', 'b');")
-            throw Boom()
-        })
-        XCTAssertEqual(try db.query("SELECT COUNT(*) AS n FROM settings;").first?.int("n"), 0)
+        #expect(throws: Boom.self) {
+            try db.transaction {
+                try db.run("INSERT INTO settings (key, value) VALUES ('a', 'b');")
+                throw Boom()
+            }
+        }
+        #expect(try db.query("SELECT COUNT(*) AS n FROM settings;").first?.int("n") == 0)
     }
 
-    func testBadSQLThrows() throws {
+    @Test func badSQLThrows() throws {
         let db = try makeDatabase()
-        XCTAssertThrowsError(try db.query("SELECT * FROM missing_table;"))
+        #expect(throws: SQLiteError.self) { try db.query("SELECT * FROM missing_table;") }
     }
 }

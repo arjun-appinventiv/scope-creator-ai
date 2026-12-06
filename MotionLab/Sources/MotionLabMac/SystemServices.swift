@@ -45,7 +45,7 @@ public enum LaunchAtLogin {
 @MainActor
 public final class EmergencyHotkeyMonitor {
     public static let displayString = "⌃⌥⌘."
-    private static let periodKeyCode: UInt16 = 47 // kVK_ANSI_Period
+    private nonisolated static let periodKeyCode: UInt16 = 47 // kVK_ANSI_Period
 
     private var globalMonitor: Any?
     private var localMonitor: Any?

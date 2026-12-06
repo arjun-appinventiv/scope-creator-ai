@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// A single synthetic keystroke.
 public enum Keystroke: Hashable, Sendable {

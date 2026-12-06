@@ -27,7 +27,9 @@ dependencies.
 ## Requirements
 
 - macOS 14 Sonoma or later
-- Xcode 16 or later (Swift 6 toolchain)
+- Swift 6 toolchain: Xcode 16 or later, or just the Command Line Tools (`xcode-select --install`).
+  `swift build`, `swift test` and `scripts/build-app.sh` work with the Command Line Tools alone;
+  the XcodeGen project needs full Xcode.
 - Accessibility permission for MotionLab (requested in the app)
 
 ## Setup and build
@@ -117,7 +119,7 @@ MotionLab/
 │   └── MotionLab/                The app
 │       ├── App/                  @main App, AppDelegate (lifecycle, monitors, floating panel)
 │       └── Views/                Dashboard, Automation, Profiles, History, Settings, components
-├── Tests/MotionLabCoreTests/     XCTest
+├── Tests/MotionLabCoreTests/     Swift Testing (runs with Xcode or the Command Line Tools alone)
 ├── Packaging/                    Info.plist, entitlements
 └── scripts/                      build-app.sh, package-dmg.sh
 ```

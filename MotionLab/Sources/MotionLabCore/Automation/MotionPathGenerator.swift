@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// SplitMix64: a small, fast, seedable generator so tests are deterministic.
 public struct SeededRandomGenerator: RandomNumberGenerator, Sendable {

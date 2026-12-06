@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// A lock-protected flag checked synchronously before every single synthetic event.
 ///

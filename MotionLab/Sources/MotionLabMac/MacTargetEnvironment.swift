@@ -143,7 +143,7 @@ enum AX {
 
     static func element(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
         guard let value = value(element, attribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return unsafeBitCast(value, to: AXUIElement.self)
+        return unsafeDowncast(value, to: AXUIElement.self)
     }
 
     static func string(_ element: AXUIElement, _ attribute: String) -> String? {
@@ -153,13 +153,13 @@ enum AX {
     static func point(_ element: AXUIElement, _ attribute: String) -> CGPoint? {
         guard let value = value(element, attribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero
-        return AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cgPoint, &point) ? point : nil
+        return AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgPoint, &point) ? point : nil
     }
 
     static func size(_ element: AXUIElement, _ attribute: String) -> CGSize? {
         guard let value = value(element, attribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var size = CGSize.zero
-        return AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cgSize, &size) ? size : nil
+        return AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgSize, &size) ? size : nil
     }
 }
 #endif

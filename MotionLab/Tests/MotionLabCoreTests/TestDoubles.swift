@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 @testable import MotionLabCore
 
 /// A scriptable stand-in for the macOS environment.

@@ -16,6 +16,9 @@ public final class DiagnosticsModel {
     @ObservationIgnored private var pendingReceived: [ReceivedEventRecord] = []
     @ObservationIgnored private var nextLocalID = 1
     @ObservationIgnored private var isBootstrapped = false
+    @ObservationIgnored private var rateTracker = LiveRateTracker()
+    @ObservationIgnored private var lastFedSequence = 0
+    @ObservationIgnored private let uptime: @Sendable () -> TimeInterval
     /// Extra reasons a session may not start (consent, automation running), supplied by `AppModel`.
     @ObservationIgnored public var externalBlocker: (@MainActor () -> String?)?
 
@@ -37,15 +40,37 @@ public final class DiagnosticsModel {
     public private(set) var liveReport: DiagnosticsReport?
     public private(set) var sessions: [DiagnosticSessionSummary] = []
     public var selectedSessionID: UUID? {
-        didSet { if oldValue != selectedSessionID { loadSelectedReport() } }
+        didSet {
+            guard oldValue != selectedSessionID else { return }
+            loadSelectedReport()
+            if let id = selectedSessionID, !historySelection.contains(id) { historySelection = [id] }
+        }
     }
     public private(set) var selectedReport: DiagnosticsReport?
+    /// Sessions selected in the history table. Two or more are compared side by side.
+    public var historySelection: Set<UUID> = [] {
+        didSet {
+            guard historySelection != oldValue else { return }
+            if historySelection.count == 1, let only = historySelection.first, only != selectedSessionID {
+                selectedSessionID = only
+            }
+            loadComparison()
+        }
+    }
+    /// The selected sessions' figures, oldest first. Empty unless two or more are selected.
+    public private(set) var comparison: [DiagnosticSessionComparison] = []
+    /// Events per second over the last few seconds, refreshed twice a second during a session.
+    public private(set) var liveRates = LiveRateTracker.Rates()
+    /// Generated and received events as they happen, newest first.
+    public private(set) var liveFeed: [LiveMonitorEntry] = []
     public private(set) var recoveredSessionCount = 0
     public var errorMessage: String?
 
     public init(database: SQLiteDatabase, probe: any DiagnosticTargetProbe, sink: any DiagnosticEventSink,
-                clock: any AutomationClock = SystemClock(), inactiveGracePeriod: TimeInterval = 5) {
+                clock: any AutomationClock = SystemClock(), inactiveGracePeriod: TimeInterval = 5,
+                uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.probe = probe
+        self.uptime = uptime
         repository = DiagnosticsRepository(database: database)
         engine = DiagnosticsEngine(probe: probe, sink: sink, clock: clock, recorder: repository,
                                    inactiveGracePeriod: inactiveGracePeriod)
@@ -94,6 +119,7 @@ public final class DiagnosticsModel {
     func apply(_ newSnapshot: DiagnosticsSnapshot) {
         let previous = snapshot
         snapshot = newSnapshot
+        feedGenerated(from: newSnapshot)
         if newSnapshot.phase == .generating, previous.sessionID != newSnapshot.sessionID {
             startRefreshing()
         }
@@ -133,6 +159,10 @@ public final class DiagnosticsModel {
         receivedTotal = 0
         lastReceivedAt = nil
         recentReceived = []
+        liveFeed = []
+        liveRates = LiveRateTracker.Rates()
+        rateTracker.reset()
+        lastFedSequence = 0
         liveReport = DiagnosticsReport()
         do {
             let id = try await engine.start(plan: plan)
@@ -169,6 +199,7 @@ public final class DiagnosticsModel {
         lastReceivedAt = event.timestamp
         recentReceived.insert(record, at: 0)
         if recentReceived.count > Self.recentLimit { recentReceived.removeLast(recentReceived.count - Self.recentLimit) }
+        appendToFeed(.received(record))
         if sessionID != nil { pendingReceived.append(record) }
     }
 
@@ -179,6 +210,7 @@ public final class DiagnosticsModel {
         receivedTotal = 0
         lastReceivedAt = nil
         recentReceived = []
+        liveFeed = []
     }
 
     /// Writes buffered received events to SQLite.
@@ -197,7 +229,31 @@ public final class DiagnosticsModel {
     func refreshLiveReport() {
         flushReceived()
         guard let id = snapshot.sessionID, snapshot.isActive else { return }
-        liveReport = try? repository.report(sessionID: id, now: Date())
+        liveReport = try? repository.report(sessionID: id, now: DiagnosticTime.now())
+        sampleRates()
+    }
+
+    /// Adds the current counters to the rate tracker. Internal so tests can drive it with their own clock.
+    func sampleRates() {
+        rateTracker.record(LiveRateTracker.Counts(generated: snapshot.generated, dispatched: snapshot.posted,
+                                                  received: receivedTotal,
+                                                  failures: snapshot.rejected + snapshot.failed,
+                                                  receivedByKind: receivedCounts,
+                                                  dispatchedByKind: snapshot.dispatchedByKind),
+                           at: uptime())
+        liveRates = rateTracker.rates
+    }
+
+    private func feedGenerated(from snapshot: DiagnosticsSnapshot) {
+        for event in snapshot.recentGenerated where event.sequence > lastFedSequence {
+            appendToFeed(.generated(event))
+            lastFedSequence = event.sequence
+        }
+    }
+
+    private func appendToFeed(_ entry: LiveMonitorEntry) {
+        liveFeed.insert(entry, at: 0)
+        if liveFeed.count > Self.recentLimit { liveFeed.removeLast(liveFeed.count - Self.recentLimit) }
     }
 
     private func startRefreshing() {
@@ -218,6 +274,7 @@ public final class DiagnosticsModel {
         if let id {
             liveReport = try? repository.report(sessionID: id)
             if selectedSessionID == id { loadSelectedReport() } else { selectedSessionID = id }
+            historySelection = [id]
         }
     }
 
@@ -235,6 +292,20 @@ public final class DiagnosticsModel {
         selectedReport = selectedSessionID.flatMap { try? repository.report(sessionID: $0) }
     }
 
+    private func loadComparison() {
+        let ids = historySelection.filter { id in sessions.contains { $0.id == id } }
+        guard ids.count >= 2 else {
+            comparison = []
+            return
+        }
+        do {
+            comparison = try repository.comparison(sessionIDs: Array(ids))
+        } catch {
+            comparison = []
+            errorMessage = "Could not compare sessions: \(error.localizedDescription)"
+        }
+    }
+
     public func deleteSession(id: UUID) {
         guard id != snapshot.sessionID || !isActive else {
             errorMessage = "This session is still running."
@@ -243,6 +314,7 @@ public final class DiagnosticsModel {
         do {
             try repository.deleteSession(id: id)
             reloadSessions()
+            historySelection.remove(id)
             if selectedSessionID == id { selectedSessionID = sessions.first?.id }
         } catch {
             errorMessage = "Could not delete the session: \(error.localizedDescription)"
@@ -253,6 +325,7 @@ public final class DiagnosticsModel {
         do {
             try repository.clearFinished()
             reloadSessions()
+            historySelection = []
             selectedSessionID = sessions.first?.id
         } catch {
             errorMessage = "Could not clear diagnostics history: \(error.localizedDescription)"

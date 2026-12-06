@@ -42,6 +42,67 @@ public enum GeneratedEventStatus: String, Codable, Sendable {
     case failed
 }
 
+/// Why a generated event was not delivered to macOS.
+public enum DiagnosticRejectReason: String, Codable, CaseIterable, Sendable {
+    case windowInactive
+    case windowClosed
+    case obstructed
+    case emergencyStop
+    case permissionDenied
+    /// macOS refused the event (status `failed`).
+    case postFailed
+
+    public var displayName: String {
+        switch self {
+        case .windowInactive: "Test Window inactive"
+        case .windowClosed: "Test Window closed"
+        case .obstructed: "Window covered"
+        case .emergencyStop: "Emergency stop"
+        case .permissionDenied: "Permission denied"
+        case .postFailed: "Refused by macOS"
+        }
+    }
+}
+
+/// Something that happened to the Test Window or to MotionLab's permission during a session.
+public enum DiagnosticSessionEventKind: String, Codable, CaseIterable, Sendable {
+    case focusLost
+    case focusRegained
+    case windowClosed
+    case permissionLost
+    case permissionRestored
+
+    public var displayName: String {
+        switch self {
+        case .focusLost: "Test Window lost focus"
+        case .focusRegained: "Test Window regained focus"
+        case .windowClosed: "Test Window closed"
+        case .permissionLost: "Accessibility permission lost"
+        case .permissionRestored: "Accessibility permission restored"
+        }
+    }
+
+    public var isFocusChange: Bool { self == .focusLost || self == .focusRegained || self == .windowClosed }
+    public var isPermissionFailure: Bool { self == .permissionLost }
+}
+
+/// A row in `diag_session_events`.
+public struct DiagnosticSessionEvent: Identifiable, Hashable, Sendable {
+    public var id: Int
+    public var sessionID: UUID
+    public var timestamp: Date
+    public var kind: DiagnosticSessionEventKind
+    public var detail: String
+
+    public init(id: Int = 0, sessionID: UUID, timestamp: Date, kind: DiagnosticSessionEventKind, detail: String = "") {
+        self.id = id
+        self.sessionID = sessionID
+        self.timestamp = timestamp
+        self.kind = kind
+        self.detail = detail
+    }
+}
+
 /// How a received event was identified.
 public enum ReceivedEventSource: String, Codable, Sendable {
     /// Carried a Diagnostics Lab tag, so it can be matched to a generated event exactly.
@@ -139,12 +200,19 @@ public struct GeneratedEventRecord: Identifiable, Hashable, Sendable {
     public var errorMessage: String?
     public var x: Double?
     public var y: Double?
+    /// When macOS accepted the event (posted events only). Nil for rows from before schema version 3.
+    public var dispatchedAt: Date?
+    /// Why the event was not delivered (rejected and failed events).
+    public var reason: DiagnosticRejectReason?
 
     public var id: Int { sequence }
 
     public init(sessionID: UUID, sequence: Int, kind: DiagnosticEventKind, timestamp: Date,
                 source: String = DiagnosticsEngine.sourceName, target: String, status: GeneratedEventStatus,
-                errorMessage: String? = nil, x: Double? = nil, y: Double? = nil) {
+                errorMessage: String? = nil, x: Double? = nil, y: Double? = nil,
+                dispatchedAt: Date? = nil, reason: DiagnosticRejectReason? = nil) {
+        self.dispatchedAt = dispatchedAt
+        self.reason = reason
         self.sessionID = sessionID
         self.sequence = sequence
         self.kind = kind

@@ -5,10 +5,10 @@ with full Xcode; Swift Testing also ships with the Command Line Tools and the Li
 
 | Platform | Toolchain | Result |
 |---|---|---|
-| macOS 26.3.1, Apple silicon | Swift 6.1.2 (Command Line Tools) | **98 tests passed** (3 consecutive runs green) |
-| Linux (Ubuntu 24.04) | Swift 6.0.3 | **98 tests passed** (4 consecutive runs green) |
+| macOS 26.3.1, Apple silicon | Swift 6.1.2 (Command Line Tools) | **120 tests passed** (`swift build`: 0 warnings) |
+| Linux (Ubuntu 24.04) | Swift 6.0.3 | **120 tests passed** (3 consecutive runs green) |
 
-98 = the original 69 (unchanged) + 29 for the Diagnostics Lab.
+120 = the original 69 (unchanged) + 29 for the Diagnostics Lab + 22 for diagnostics analytics.
 
 Swift 6 language mode with strict concurrency checking on both. 2026-12-06.
 
@@ -20,6 +20,7 @@ Swift 6 language mode with strict concurrency checking on both. 2026-12-06.
 | `MotionLabMac` (Core Graphics posting, Accessibility focus checks, hotkey, login item) | Compiles on macOS | `swift build`, no errors or warnings |
 | `MotionLab` app (SwiftUI views, app delegate) | Builds, signs, launches | `scripts/build-app.sh`; launched, database created and seeded, quit cleanly |
 | Diagnostics Lab (Test Window, Lab screen, charts) | Builds with no warnings; schema migration verified | Relaunched against the existing version 1 database: migrated to version 2, the three `diag_` tables created, both profiles kept, quit cleanly |
+| Diagnostics analytics (schema v3, Lab screen) | Builds with no warnings; migration verified on a real database | Backed up, then launched against the user's version 2 database: migrated to version 3, `diag_session_events` created, 2 profiles, 4 automation sessions and 1 diagnostics session kept, old rows read with empty `dispatched_at` |
 
 Not yet checked by hand: generating events in a real target app or the Test Window (needs Accessibility
 permission granted interactively). See the README checklist, "Verifying on a Mac".
@@ -147,4 +148,31 @@ passed  Diagnostics model / automationAndDiagnosticsAreMutuallyExclusive
 passed  Diagnostics model / globalEmergencyStopStopsDiagnostics
 passed  Diagnostics model / shutdownRecordsTheSessionAsInterrupted
 passed  Diagnostics model / crashedSessionsAreRecoveredAtLaunch
+```
+
+Diagnostics analytics (Swift Testing names):
+
+```
+passed  Diagnostics schema v3 / upgradeFromVersion2KeepsEverything
+passed  Diagnostics schema v3 / newColumnsAndSessionEventsRoundTrip
+passed  Diagnostics analytics / diagnosticTimeIsMonotonicAndFine
+passed  Diagnostics analytics / latencyIsSplitIntoDispatchAndDelivery
+passed  Diagnostics analytics / recentLatencyCoversOnlyTheLastSamples
+passed  Diagnostics analytics / perKindStatsAreClassifiedSeparately
+passed  Diagnostics analytics / missingRejectedDuplicatedAndReasons
+passed  Diagnostics analytics / sessionEventsAreCounted
+passed  Diagnostics analytics / latencyStats
+passed  Diagnostics live metrics / rateTrackerUsesASlidingWindow
+passed  Diagnostics live metrics / rateTrackerNeverReportsNegativeRates
+passed  Diagnostics live metrics / monitorEntriesDescribeEachEvent
+passed  Diagnostics engine analytics / everyGeneratedEventHasTimestampsAndOutcome
+passed  Diagnostics engine analytics / focusLossAndRecoveryAreRecorded
+passed  Diagnostics engine analytics / permissionLostMidSessionEndsIt
+passed  Diagnostics engine analytics / closedWindowIsRecordedAsASessionEvent
+passed  Diagnostics engine analytics / emergencyStopStillWorks
+passed  Diagnostics model analytics / liveFeedAndRates
+passed  Diagnostics model analytics / sampledRatesFollowTheCounters
+passed  Diagnostics model analytics / comparingHistoricalSessions
+passed  Diagnostics model analytics / singleSelectionDrivesTheDetailReport
+passed  Diagnostics model analytics / existingProfilesAndHistorySurviveDiagnostics
 ```

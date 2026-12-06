@@ -10,7 +10,12 @@ public struct DiagnosticKindStats: Identifiable, Hashable, Sendable {
     public var received = 0
     public var delivered = 0
     public var missing = 0
+    /// End to end: generated to received.
     public var meanLatencyMs: Double?
+    public var p95LatencyMs: Double?
+    /// Dispatched (accepted by macOS) to received.
+    public var meanDeliveryLatencyMs: Double?
+    public var p95DeliveryLatencyMs: Double?
 
     public var id: DiagnosticEventKind { kind }
     public var deliveryRate: Double? { posted > 0 ? Double(delivered) / Double(posted) : nil }
@@ -30,8 +35,35 @@ public struct DiagnosticLatencySample: Identifiable, Hashable, Sendable {
     public var kind: DiagnosticEventKind
     /// Seconds since the session started.
     public var offset: Double
+    /// End to end: generated to received.
     public var latencyMs: Double
+    /// Generated to dispatched (time spent creating and posting the event). Nil for older sessions.
+    public var dispatchLatencyMs: Double?
+    /// Dispatched to received (time in macOS and the app's event loop). Nil for older sessions.
+    public var deliveryLatencyMs: Double?
     public var id: Int { sequence }
+}
+
+/// Mean, median and 95th percentile of a set of latencies in milliseconds.
+public struct LatencyStats: Equatable, Sendable {
+    public var count: Int
+    public var mean: Double
+    public var median: Double
+    public var p95: Double
+    public var min: Double
+    public var max: Double
+
+    /// Nil when there are no values.
+    public init?(_ values: [Double]) {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        count = sorted.count
+        mean = sorted.reduce(0, +) / Double(sorted.count)
+        median = DiagnosticsAggregator.percentile(sorted, 0.5)
+        p95 = DiagnosticsAggregator.percentile(sorted, 0.95)
+        min = sorted[0]
+        max = sorted[sorted.count - 1]
+    }
 }
 
 /// Comparison of the generated-event log with the received-event log.
@@ -59,6 +91,22 @@ public struct DiagnosticsReport: Equatable, Sendable {
     public var p95LatencyMs: Double?
     public var minLatencyMs: Double?
     public var maxLatencyMs: Double?
+    /// Generated to dispatched.
+    public var meanDispatchLatencyMs: Double?
+    public var p95DispatchLatencyMs: Double?
+    /// Dispatched to received.
+    public var meanDeliveryLatencyMs: Double?
+    public var p95DeliveryLatencyMs: Double?
+    /// End-to-end latency of the most recent `recentSampleCount` delivered events, for live monitoring.
+    public var recentMeanLatencyMs: Double?
+    public var recentP95LatencyMs: Double?
+
+    /// Rejected and failed events by reason.
+    public var reasons: [DiagnosticRejectReason: Int] = [:]
+    /// Focus changes of the Test Window and permission losses recorded during the session.
+    public var sessionEvents: [DiagnosticSessionEvent] = []
+    public var focusChanges = 0
+    public var permissionFailures = 0
 
     public var perKind: [DiagnosticKindStats] = []
     public var timeline: [DiagnosticTimelinePoint] = []
@@ -81,11 +129,16 @@ public enum DiagnosticsAggregator {
     /// An unmatched posted event younger than this is "in flight" during a live session.
     public static let pendingWindow: TimeInterval = 2
     public static let orderMatchWindow: TimeInterval = 1
+    public static let recentSampleCount = 50
 
     /// - Parameter now: pass the current time for a session still in progress; nil once it has ended.
     public static func report(generated: [GeneratedEventRecord], received: [ReceivedEventRecord],
+                              sessionEvents: [DiagnosticSessionEvent] = [],
                               sessionStart: Date, now: Date? = nil) -> DiagnosticsReport {
         var report = DiagnosticsReport()
+        report.sessionEvents = sessionEvents.sorted { $0.timestamp < $1.timestamp }
+        report.focusChanges = sessionEvents.filter { $0.kind.isFocusChange }.count
+        report.permissionFailures = sessionEvents.filter { $0.kind.isPermissionFailure }.count
         report.generated = generated.count
         report.receivedTotal = received.count
 
@@ -107,15 +160,17 @@ public enum DiagnosticsAggregator {
             case .rejected:
                 report.rejected += 1
                 update(event.kind) { $0.rejected += 1 }
+                if let reason = event.reason { report.reasons[reason, default: 0] += 1 }
             case .failed:
                 report.failed += 1
                 update(event.kind) { $0.failed += 1 }
+                report.reasons[event.reason ?? .postFailed, default: 0] += 1
             }
         }
         for event in received { update(event.kind) { $0.received += 1 } }
 
-        // sequence -> latency in seconds
-        var matched: [Int: TimeInterval] = [:]
+        // sequence -> receipt time
+        var matched: [Int: Date] = [:]
         let hasTags = received.contains { $0.sequence != nil }
 
         if hasTags {
@@ -124,11 +179,11 @@ public enum DiagnosticsAggregator {
                     report.independentInput += 1
                     continue
                 }
-                guard let source = posted[sequence], matched[sequence] == nil else {
+                guard posted[sequence] != nil, matched[sequence] == nil else {
                     report.duplicates += 1
                     continue
                 }
-                matched[sequence] = max(0, event.timestamp.timeIntervalSince(source.timestamp))
+                matched[sequence] = event.timestamp
                 report.deliveredByTag += 1
             }
         } else {
@@ -145,7 +200,7 @@ public enum DiagnosticsAggregator {
                 }
                 if let first = queue.first, first.timestamp <= event.timestamp.addingTimeInterval(0.005) {
                     queue.removeFirst()
-                    matched[first.sequence] = max(0, event.timestamp.timeIntervalSince(first.timestamp))
+                    matched[first.sequence] = event.timestamp
                     report.deliveredByOrder += 1
                 } else {
                     report.independentInput += 1
@@ -157,10 +212,14 @@ public enum DiagnosticsAggregator {
 
         var samples: [DiagnosticLatencySample] = []
         for event in posted.values {
-            if let latency = matched[event.sequence] {
-                samples.append(DiagnosticLatencySample(sequence: event.sequence, kind: event.kind,
-                                                       offset: event.timestamp.timeIntervalSince(sessionStart),
-                                                       latencyMs: latency * 1000))
+            if let receivedAt = matched[event.sequence] {
+                func ms(_ from: Date, _ to: Date) -> Double { max(0, to.timeIntervalSince(from)) * 1000 }
+                samples.append(DiagnosticLatencySample(
+                    sequence: event.sequence, kind: event.kind,
+                    offset: event.timestamp.timeIntervalSince(sessionStart),
+                    latencyMs: ms(event.timestamp, receivedAt),
+                    dispatchLatencyMs: event.dispatchedAt.map { ms(event.timestamp, $0) },
+                    deliveryLatencyMs: event.dispatchedAt.map { ms($0, receivedAt) }))
                 update(event.kind) { $0.delivered += 1 }
             } else if let now, now.timeIntervalSince(event.timestamp) < pendingWindow {
                 report.inFlight += 1
@@ -172,17 +231,35 @@ public enum DiagnosticsAggregator {
         samples.sort { $0.sequence < $1.sequence }
         report.latencySamples = samples
 
-        let latencies = samples.map(\.latencyMs).sorted()
-        if !latencies.isEmpty {
-            report.meanLatencyMs = latencies.reduce(0, +) / Double(latencies.count)
-            report.medianLatencyMs = percentile(latencies, 0.5)
-            report.p95LatencyMs = percentile(latencies, 0.95)
-            report.minLatencyMs = latencies.first
-            report.maxLatencyMs = latencies.last
+        if let total = LatencyStats(samples.map(\.latencyMs)) {
+            report.meanLatencyMs = total.mean
+            report.medianLatencyMs = total.median
+            report.p95LatencyMs = total.p95
+            report.minLatencyMs = total.min
+            report.maxLatencyMs = total.max
+        }
+        if let dispatch = LatencyStats(samples.compactMap(\.dispatchLatencyMs)) {
+            report.meanDispatchLatencyMs = dispatch.mean
+            report.p95DispatchLatencyMs = dispatch.p95
+        }
+        if let delivery = LatencyStats(samples.compactMap(\.deliveryLatencyMs)) {
+            report.meanDeliveryLatencyMs = delivery.mean
+            report.p95DeliveryLatencyMs = delivery.p95
+        }
+        if let recent = LatencyStats(samples.suffix(recentSampleCount).map(\.latencyMs)) {
+            report.recentMeanLatencyMs = recent.mean
+            report.recentP95LatencyMs = recent.p95
         }
         for kind in stats.keys {
-            let values = samples.filter { $0.kind == kind }.map(\.latencyMs)
-            if !values.isEmpty { update(kind) { $0.meanLatencyMs = values.reduce(0, +) / Double(values.count) } }
+            let kindSamples = samples.filter { $0.kind == kind }
+            let total = LatencyStats(kindSamples.map(\.latencyMs))
+            let delivery = LatencyStats(kindSamples.compactMap(\.deliveryLatencyMs))
+            update(kind) {
+                $0.meanLatencyMs = total?.mean
+                $0.p95LatencyMs = total?.p95
+                $0.meanDeliveryLatencyMs = delivery?.mean
+                $0.p95DeliveryLatencyMs = delivery?.p95
+            }
         }
         report.perKind = stats.values.sorted { $0.kind < $1.kind }
         report.timeline = timeline(generated: Array(posted.values), received: received, sessionStart: sessionStart)

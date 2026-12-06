@@ -2,7 +2,7 @@ import Foundation
 
 /// Schema migrations, tracked with `PRAGMA user_version`.
 public enum Migrations {
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     static let steps: [Int: String] = [
         1: """
@@ -78,6 +78,19 @@ public enum Migrations {
             detail         TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_diag_received_session ON diag_received(session_id, timestamp);
+        """,
+        // Diagnostics analytics. Additive only: existing rows keep their values and the new columns are NULL.
+        3: """
+        ALTER TABLE diag_generated ADD COLUMN dispatched_at REAL;
+        ALTER TABLE diag_generated ADD COLUMN reason TEXT;
+        CREATE TABLE IF NOT EXISTS diag_session_events (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id  TEXT NOT NULL REFERENCES diag_sessions(id) ON DELETE CASCADE,
+            timestamp   REAL NOT NULL,
+            kind        TEXT NOT NULL,
+            detail      TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_diag_session_events_session ON diag_session_events(session_id, timestamp);
         """,
     ]
 

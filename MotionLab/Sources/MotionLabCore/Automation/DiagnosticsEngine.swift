@@ -86,6 +86,17 @@ public struct DiagnosticsSnapshot: Equatable, Sendable {
     public var lastGeneratedAt: Date?
     public var lastOutcome: DiagnosticOutcome?
     public var lastMessage: String?
+    /// Generated and dispatched (posted) counts per event type, for the live per-type rates.
+    public var generatedByKind: [DiagnosticEventKind: Int] = [:]
+    public var dispatchedByKind: [DiagnosticEventKind: Int] = [:]
+    /// The most recent generated events (newest last), for the live event monitor.
+    public var recentGenerated: [GeneratedEventRecord] = []
+    /// Whether the Test Window was the active window at the last tick.
+    public var isTestWindowFocused = true
+    public var focusChanges = 0
+    public var permissionFailures = 0
+
+    public static let recentLimit = 40
 
     public init() {}
 
@@ -178,7 +189,7 @@ public actor DiagnosticsEngine {
             throw DiagnosticsError.testWindowUnavailable
         }
 
-        let session = DiagnosticSessionRecord(startedAt: Date(), plan: plan, targetName: probe.targetName)
+        let session = DiagnosticSessionRecord(startedAt: DiagnosticTime.now(), plan: plan, targetName: probe.targetName)
         do {
             try recorder.sessionStarted(session)
         } catch {
@@ -223,7 +234,8 @@ public actor DiagnosticsEngine {
     public nonisolated func terminate(sessionID: UUID) {
         killSwitch.trip()
         activeSession.value = nil
-        try? recorder.sessionFinished(id: sessionID, endedAt: Date(), outcome: .appTerminated, errorMessage: nil)
+        try? recorder.sessionFinished(id: sessionID, endedAt: DiagnosticTime.now(), outcome: .appTerminated,
+                                      errorMessage: nil)
     }
 
     public func waitUntilIdle() async {
@@ -248,6 +260,7 @@ public actor DiagnosticsEngine {
         var outcome = DiagnosticOutcome.completed
         var errorMessage: String?
         var random = SeededRandomGenerator(seed: UInt64(truncatingIfNeeded: session.id.hashValue))
+        var wasFocused = true
 
         generation: while true {
             if killSwitch.isTripped {
@@ -263,13 +276,38 @@ public actor DiagnosticsEngine {
 
             sequence += 1
             let kind = kinds[(sequence - 1) % kinds.count]
-            switch probe.targetState() {
+
+            // Permission is checked before every event, so a revoked permission is identified as such
+            // instead of surfacing only as refused events.
+            guard probe.isInputPermissionGranted() else {
+                record(session, sequence, kind, status: .rejected, reason: .permissionDenied,
+                       error: "Accessibility permission is not granted.")
+                note(.permissionLost, session, "Accessibility permission was revoked during the session.")
+                outcome = .permissionDenied
+                errorMessage = "Accessibility permission was revoked."
+                break generation
+            }
+
+            let state = probe.targetState()
+            let focused: Bool
+            if case .ready = state { focused = true } else { focused = false }
+            if focused != wasFocused, state != .closed {
+                note(focused ? .focusRegained : .focusLost, session,
+                     focused ? "The Test Window is the active window again." : "Another window became active.")
+                wasFocused = focused
+            }
+            snapshot.isTestWindowFocused = focused
+
+            switch state {
             case .closed:
-                record(session, sequence, kind, status: .rejected, error: "The Test Window was closed.")
+                note(.windowClosed, session, "The Test Window was closed during the session.")
+                record(session, sequence, kind, status: .rejected, reason: .windowClosed,
+                       error: "The Test Window was closed.")
                 outcome = .testWindowClosed
                 break generation
             case .inactive:
-                record(session, sequence, kind, status: .rejected, error: "The Test Window was not the active window.")
+                record(session, sequence, kind, status: .rejected, reason: .windowInactive,
+                       error: "The Test Window was not the active window.")
                 let since = inactiveSince ?? clock.now()
                 inactiveSince = since
                 if clock.now() - since >= inactiveGracePeriod {
@@ -278,22 +316,26 @@ public actor DiagnosticsEngine {
                 }
             case .ready(let area):
                 inactiveSince = nil
+                let generatedAt = DiagnosticTime.now()
                 let request = makeRequest(kind: kind, sequence: sequence, area: area, using: &random)
                 guard !killSwitch.isTripped else {
-                    record(session, sequence, kind, status: .rejected, error: "Emergency stop.")
+                    record(session, sequence, kind, at: generatedAt, status: .rejected, reason: .emergencyStop,
+                           error: "Emergency stop.")
                     outcome = stopOutcome ?? .emergencyStop
                     break generation
                 }
                 do {
                     try sink.post(request)
-                    record(session, sequence, kind, status: .posted, x: request.x, y: request.y)
+                    record(session, sequence, kind, at: generatedAt, dispatchedAt: DiagnosticTime.now(),
+                           status: .posted, x: request.x, y: request.y)
                 } catch DiagnosticsError.obstructed {
-                    record(session, sequence, kind, status: .rejected,
+                    record(session, sequence, kind, at: generatedAt, status: .rejected, reason: .obstructed,
                            error: DiagnosticsError.obstructed.localizedDescription, x: request.x, y: request.y)
                 } catch {
-                    record(session, sequence, kind, status: .failed, error: error.localizedDescription,
-                           x: request.x, y: request.y)
+                    record(session, sequence, kind, at: generatedAt, status: .failed, reason: .postFailed,
+                           error: error.localizedDescription, x: request.x, y: request.y)
                     if !probe.isInputPermissionGranted() {
+                        note(.permissionLost, session, "Accessibility permission was revoked during the session.")
                         outcome = .permissionDenied
                         errorMessage = "Accessibility permission was revoked."
                         break generation
@@ -324,7 +366,8 @@ public actor DiagnosticsEngine {
 
         activeSession.value = nil
         do {
-            try recorder.sessionFinished(id: session.id, endedAt: Date(), outcome: outcome, errorMessage: errorMessage)
+            try recorder.sessionFinished(id: session.id, endedAt: DiagnosticTime.now(), outcome: outcome,
+                                         errorMessage: errorMessage)
         } catch {
             snapshot.lastMessage = "Could not save the session: \(error.localizedDescription)"
         }
@@ -345,11 +388,27 @@ public actor DiagnosticsEngine {
                                       scrollDelta: sequence % 2 == 0 ? 1 : -1, text: String(character))
     }
 
+    /// Records a focus or permission change in the session's event log.
+    private func note(_ kind: DiagnosticSessionEventKind, _ session: DiagnosticSessionRecord, _ detail: String) {
+        do {
+            try recorder.recordSessionEvent(DiagnosticSessionEvent(sessionID: session.id, timestamp: DiagnosticTime.now(),
+                                                                   kind: kind, detail: detail))
+        } catch {
+            snapshot.lastMessage = "Could not save a session event: \(error.localizedDescription)"
+        }
+        if kind.isFocusChange { snapshot.focusChanges += 1 }
+        if kind.isPermissionFailure { snapshot.permissionFailures += 1 }
+        snapshot.lastMessage = kind.displayName + "."
+    }
+
     private func record(_ session: DiagnosticSessionRecord, _ sequence: Int, _ kind: DiagnosticEventKind,
-                        status: GeneratedEventStatus, error: String? = nil, x: Double? = nil, y: Double? = nil) {
-        let now = Date()
+                        at generatedAt: Date? = nil, dispatchedAt: Date? = nil, status: GeneratedEventStatus,
+                        reason: DiagnosticRejectReason? = nil, error: String? = nil,
+                        x: Double? = nil, y: Double? = nil) {
+        let now = generatedAt ?? DiagnosticTime.now()
         let event = GeneratedEventRecord(sessionID: session.id, sequence: sequence, kind: kind, timestamp: now,
-                                         target: session.targetName, status: status, errorMessage: error, x: x, y: y)
+                                         target: session.targetName, status: status, errorMessage: error, x: x, y: y,
+                                         dispatchedAt: dispatchedAt, reason: reason)
         do {
             try recorder.recordGenerated(event)
         } catch {
@@ -357,9 +416,16 @@ public actor DiagnosticsEngine {
         }
         snapshot.generated += 1
         switch status {
-        case .posted: snapshot.posted += 1
+        case .posted:
+            snapshot.posted += 1
+            snapshot.dispatchedByKind[kind, default: 0] += 1
         case .rejected: snapshot.rejected += 1
         case .failed: snapshot.failed += 1
+        }
+        snapshot.generatedByKind[kind, default: 0] += 1
+        snapshot.recentGenerated.append(event)
+        if snapshot.recentGenerated.count > DiagnosticsSnapshot.recentLimit {
+            snapshot.recentGenerated.removeFirst(snapshot.recentGenerated.count - DiagnosticsSnapshot.recentLimit)
         }
         snapshot.lastGeneratedAt = now
         publish()

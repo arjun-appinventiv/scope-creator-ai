@@ -139,7 +139,9 @@ the `SessionRecorder` protocol, implemented by `HistoryRepository` (SQLite).
 **Database.** `~/Library/Application Support/MotionLab/motionlab.sqlite` (WAL). Tables: `profiles` (JSON
 payload), `sessions`, `session_log` (cascade delete), `settings`. Schema version is tracked with
 `PRAGMA user_version`; version 2 adds `diag_sessions`, `diag_generated` and `diag_received` for the
-Diagnostics Lab (existing data is kept). At launch, sessions left open by a crash or force quit are closed and marked
+Diagnostics Lab; version 3 adds the `dispatched_at` and `reason` columns to `diag_generated` and the
+`diag_session_events` table. Migrations are additive only: existing profiles and history are kept, and
+rows from older sessions read with the new columns empty. At launch, sessions left open by a crash or force quit are closed and marked
 *Interrupted (recovered)*.
 
 ## Design decisions (ambiguous requirements)
@@ -184,8 +186,10 @@ Received events are written in batches every 0.5 s and only while a session is c
 |---|---|
 | Delivery rate | Posted events that were received / posted events |
 | Processing latency | Receipt time in the Test Window minus generation time, per delivered event; mean, median, p95, min, max |
+| Dispatch latency | Generation to dispatch (macOS accepted the event): mean and p95 |
+| Delivery latency | Dispatch to receipt in the Test Window: mean and p95 |
 | Missing | Posted, never received. During a live session, events younger than 2 s count as *in flight* instead |
-| Rejected / failed | From the generated-event log, as above |
+| Rejected / failed | From the generated-event log, as above, each with a reason: Test Window inactive, closed or covered, emergency stop, permission denied, refused by macOS |
 | Duplicates | A tag received more than once, or a tag from no posted event |
 | Independent input | Untagged events, for example your own mouse movement |
 
@@ -194,9 +198,32 @@ Received events are matched to generated events by tag. If a session received no
 reported separately as *delivered by order*. After generation ends, the window keeps listening for the
 settle time so late events are not counted as missing.
 
+**Timestamps.** Every generated event records when it was generated and, if posted, when macOS accepted it
+(dispatched); the Test Window records when it received it. All three come from `DiagnosticTime`: a
+wall-clock anchor plus the monotonic system uptime, so intervals are exact to well under a millisecond
+and never go backwards when the clock is adjusted.
+
+**Focus and permission tracking.** The engine checks Accessibility permission before every event. When the
+Test Window loses or regains focus, is closed, or permission is revoked, a *session event* is written to
+`diag_session_events` and shown in the report. Losing permission ends the session as *Permission denied*.
+
+**Event classification.** Mouse movement, clicks, scrolling and keyboard each have their own tile: received
+count, live rate per second, generated count, delivery rate, mean and p95 latency, and missing events.
+The per-type table also shows p95 and delivery latency.
+
+**Live performance.** During a session: generated, dispatched, received and failure rates per second (over
+the last 3 s), mean and p95 latency of the last 50 delivered events, rejected and failed counts, failures
+by reason, whether the Test Window is focused, focus changes and permission failures. The **event monitor**
+lists generated and received events as they happen, newest first, with problems highlighted.
+
+**Session comparison.** Select two or more sessions in the history (Command-click) to compare delivery
+rate, mean and p95 latency, dropped events (missing + rejected + failed), duplicates, focus changes and
+permission failures side by side, in a table and three charts.
+
 **Charts**: posted vs delivered by type, events per second (generated and received), latency over time with
 the mean, and the outcome of generated events. **Session history** lists every session with its start and
-end timestamps, counts, delivery rate and outcome; select one to see its full report. There is no export.
+end timestamps, counts, delivery rate and outcome; select one to see its full report, or several to compare
+them. There is no export.
 
 ## Testing
 
@@ -204,7 +231,7 @@ end timestamps, counts, delivery rate and outcome; select one to see its full re
 cd MotionLab && swift test
 ```
 
-98 tests cover models and validation, the SQLite layer (CRUD, migrations, transactions, crash recovery,
+120 tests cover models and validation, the SQLite layer (CRUD, migrations, transactions, crash recovery,
 persistence across reopen), path generation (bounds, curvature, determinism), keystroke planning, the
 focus policy, and the engine end to end: start/pause/resume/stop, emergency stop, overlapping runs,
 target quit, focus loss with and without grace, permission revoked mid-run, password fields, secure input,
@@ -213,7 +240,11 @@ multi-session scheduling, and the app model (dashboard metrics, profiles, settin
 missing, in flight, rejected, failed, duplicates, independent input, per-type stats, timeline), the
 diagnostics tables and migration from version 1, and the engine against a loopback Test Window (dropped,
 failed and obstructed events, window inactive or closed, user stop, emergency stop, overlap refusal,
-crash recovery, and that automation and diagnostics exclude each other).
+crash recovery, and that automation and diagnostics exclude each other). 22 more cover the analytics: the
+version 2 to 3 migration keeping profiles, automation history and old diagnostics rows, timestamp
+monotonicity and resolution, dispatch and delivery latency, p95 per type, failure reasons, focus and
+permission session events (including permission revoked mid-session), live rates, the event monitor,
+and session comparison.
 See [TEST_RESULTS.md](TEST_RESULTS.md).
 
 ## Packaging and distribution

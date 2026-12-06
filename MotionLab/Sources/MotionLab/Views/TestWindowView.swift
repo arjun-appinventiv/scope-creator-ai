@@ -263,7 +263,7 @@ final class EventCaptureNSView: NSView {
     private func capture(_ kind: DiagnosticEventKind, _ event: NSEvent, detail: String) {
         // Receipt time is taken when the window handles the event, so latency covers delivery and dispatch.
         let tag = event.cgEvent?.getIntegerValueField(.eventSourceUserData) ?? 0
-        onEvent?(CapturedEvent(kind: kind, timestamp: Date(), tag: tag, detail: detail))
+        onEvent?(CapturedEvent(kind: kind, timestamp: DiagnosticTime.now(), tag: tag, detail: detail))
     }
 }
 #endif

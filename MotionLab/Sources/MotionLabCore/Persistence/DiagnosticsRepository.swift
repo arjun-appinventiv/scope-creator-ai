@@ -5,6 +5,7 @@ public protocol DiagnosticsRecorder: Sendable {
     func sessionStarted(_ session: DiagnosticSessionRecord) throws
     func recordGenerated(_ event: GeneratedEventRecord) throws
     func sessionFinished(id: UUID, endedAt: Date, outcome: DiagnosticOutcome, errorMessage: String?) throws
+    func recordSessionEvent(_ event: DiagnosticSessionEvent) throws
 }
 
 /// SQLite storage for the Diagnostics Lab: sessions, the generated-event log and the
@@ -104,12 +105,13 @@ public final class DiagnosticsRepository: DiagnosticsRecorder, Sendable {
         try database.run(
             """
             INSERT INTO diag_generated (session_id, sequence, kind, timestamp, source, target, status,
-                                        error_message, x, y)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                                        error_message, x, y, dispatched_at, reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             [SQLiteValue(event.sessionID), SQLiteValue(event.sequence), .text(event.kind.rawValue),
              SQLiteValue(event.timestamp), .text(event.source), .text(event.target), .text(event.status.rawValue),
-             SQLiteValue(event.errorMessage), event.x.map { .real($0) } ?? .null, event.y.map { .real($0) } ?? .null]
+             SQLiteValue(event.errorMessage), event.x.map { .real($0) } ?? .null, event.y.map { .real($0) } ?? .null,
+             SQLiteValue(event.dispatchedAt), SQLiteValue(event.reason?.rawValue)]
         )
     }
 
@@ -141,7 +143,26 @@ public final class DiagnosticsRepository: DiagnosticsRecorder, Sendable {
                                         timestamp: timestamp, source: row.string("source") ?? "",
                                         target: row.string("target") ?? "", status: status,
                                         errorMessage: row.string("error_message"),
-                                        x: row.double("x"), y: row.double("y"))
+                                        x: row.double("x"), y: row.double("y"),
+                                        dispatchedAt: row.date("dispatched_at"),
+                                        reason: row.string("reason").flatMap(DiagnosticRejectReason.init(rawValue:)))
+        }
+    }
+
+    public func recordSessionEvent(_ event: DiagnosticSessionEvent) throws {
+        try database.run(
+            "INSERT INTO diag_session_events (session_id, timestamp, kind, detail) VALUES (?, ?, ?, ?);",
+            [SQLiteValue(event.sessionID), SQLiteValue(event.timestamp), .text(event.kind.rawValue), .text(event.detail)]
+        )
+    }
+
+    public func sessionEvents(sessionID: UUID) throws -> [DiagnosticSessionEvent] {
+        try database.query("SELECT * FROM diag_session_events WHERE session_id = ? ORDER BY timestamp, id;",
+                           [SQLiteValue(sessionID)]).compactMap { row in
+            guard let kind = DiagnosticSessionEventKind(rawValue: row.string("kind") ?? ""),
+                  let timestamp = row.date("timestamp") else { return nil }
+            return DiagnosticSessionEvent(id: row.int("id"), sessionID: sessionID, timestamp: timestamp, kind: kind,
+                                          detail: row.string("detail") ?? "")
         }
     }
 
@@ -162,7 +183,18 @@ public final class DiagnosticsRepository: DiagnosticsRecorder, Sendable {
         guard let session = try session(id: sessionID) else { return nil }
         return DiagnosticsAggregator.report(generated: try generated(sessionID: sessionID),
                                             received: try received(sessionID: sessionID),
+                                            sessionEvents: try sessionEvents(sessionID: sessionID),
                                             sessionStart: session.startedAt, now: now)
+    }
+
+    /// Headline figures for several finished sessions, oldest first, for side-by-side comparison.
+    public func comparison(sessionIDs: [UUID]) throws -> [DiagnosticSessionComparison] {
+        var rows: [DiagnosticSessionComparison] = []
+        for id in Set(sessionIDs) {
+            guard let session = try session(id: id), let report = try report(sessionID: id) else { continue }
+            rows.append(DiagnosticSessionComparison(session: session, report: report))
+        }
+        return rows.sorted { $0.session.startedAt < $1.session.startedAt }
     }
 
     // MARK: - Plan

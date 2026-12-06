@@ -57,7 +57,7 @@ final class LoopbackSink: DiagnosticEventSink, @unchecked Sendable {
         if failEvery > 0, request.sequence % failEvery == 0 { throw Failure() }
         lock.lock(); _requests.append(request); lock.unlock()
         if dropEvery > 0, request.sequence % dropEvery == 0 { return }
-        let event = CapturedEvent(kind: request.kind, timestamp: Date().addingTimeInterval(0.002),
+        let event = CapturedEvent(kind: request.kind, timestamp: DiagnosticTime.now().addingTimeInterval(0.002),
                                   tag: stripTags ? 0 : request.tag, detail: "\(request.kind.rawValue)")
         lock.lock(); _captured.append(event); lock.unlock()
         onCapture?(event)
@@ -325,7 +325,7 @@ struct DiagnosticsRepositoryTests {
         defer { try? FileManager.default.removeItem(at: url) }
         let database = try DatabaseLocation.open(at: url)
         #expect(database.userVersion == Migrations.currentVersion)
-        #expect(Migrations.currentVersion == 2)
+        #expect(Migrations.currentVersion == 3)
         try ProfileRepository(database: database).seedDefaultsIfEmpty()
         let reopened = try DatabaseLocation.open(at: url)
         #expect(try ProfileRepository(database: reopened).all().count == 2)

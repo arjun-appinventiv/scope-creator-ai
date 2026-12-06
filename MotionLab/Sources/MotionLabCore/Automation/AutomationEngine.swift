@@ -6,6 +6,7 @@ public enum AutomationError: Error, Equatable, LocalizedError {
     case permissionDenied
     case targetNotRunning(String)
     case targetDidNotActivate(String)
+    case targetNotAllowed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -19,12 +20,14 @@ public enum AutomationError: Error, Equatable, LocalizedError {
             "\(name) is not running."
         case .targetDidNotActivate(let name):
             "\(name) did not become the active application."
+        case .targetNotAllowed(let name):
+            "\(name) handles passwords or system security settings, so MotionLab will not send events to it."
         }
     }
 
     var endReason: EndReason {
         switch self {
-        case .alreadyRunning, .invalidProfile: .error
+        case .alreadyRunning, .invalidProfile, .targetNotAllowed: .error
         case .permissionDenied: .permissionDenied
         case .targetNotRunning: .targetTerminated
         case .targetDidNotActivate: .targetLost
@@ -129,6 +132,7 @@ public actor AutomationEngine {
         let profile = profile.clamped()
         let issues = profile.validationIssues
         guard issues.isEmpty else { throw AutomationError.invalidProfile(issues) }
+        guard !TargetSafetyList.isBlocked(target) else { throw AutomationError.targetNotAllowed(target.name) }
         guard environment.isInputPermissionGranted() else { throw AutomationError.permissionDenied }
         guard environment.status(of: target) != .terminated else {
             throw AutomationError.targetNotRunning(target.name)

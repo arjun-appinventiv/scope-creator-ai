@@ -87,7 +87,21 @@ public final class AppModel {
     public private(set) var summary = HistorySummary()
     public private(set) var sessions: [SessionRecord] = []
     public private(set) var liveLog: [LiveLogLine] = []
-    public private(set) var settings = AppSettings()
+    /// Application settings. Every change is persisted immediately.
+    public var settings = AppSettings() {
+        didSet {
+            let clamped = min(max(settings.focusLossGracePeriod, AppSettings.gracePeriodRange.lowerBound),
+                              AppSettings.gracePeriodRange.upperBound)
+            if clamped != settings.focusLossGracePeriod { settings.focusLossGracePeriod = clamped }
+            guard settings != oldValue, isBootstrapped else { return }
+            do {
+                try settingsRepository.save(settings)
+            } catch {
+                errorMessage = "Could not save settings: \(error.localizedDescription)"
+            }
+        }
+    }
+    @ObservationIgnored private var isBootstrapped = false
     public private(set) var recoveredSessionCount = 0
     public private(set) var isPermissionGranted = false
     /// A user-facing error to present in an alert. Set to nil to dismiss.
@@ -107,6 +121,7 @@ public final class AppModel {
     /// Loads persisted state, repairs sessions left open by a crash and starts observing the engine.
     public func bootstrap() {
         settings = settingsRepository.load()
+        isBootstrapped = true
         do {
             recoveredSessionCount = try historyRepository.recoverUnfinishedSessions()
             try profileRepository.seedDefaultsIfEmpty()
@@ -369,17 +384,7 @@ public final class AppModel {
     // MARK: - Settings
 
     public func updateSettings(_ change: (inout AppSettings) -> Void) {
-        var updated = settings
-        change(&updated)
-        updated.focusLossGracePeriod = min(max(updated.focusLossGracePeriod, AppSettings.gracePeriodRange.lowerBound),
-                                           AppSettings.gracePeriodRange.upperBound)
-        guard updated != settings else { return }
-        settings = updated
-        do {
-            try settingsRepository.save(updated)
-        } catch {
-            errorMessage = "Could not save settings: \(error.localizedDescription)"
-        }
+        change(&settings)
     }
 
     public func acceptUsagePolicy() {

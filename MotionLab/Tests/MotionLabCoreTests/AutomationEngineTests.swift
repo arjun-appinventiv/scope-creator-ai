@@ -373,3 +373,20 @@ final class KillSwitchTests: XCTestCase {
         XCTAssertEqual(killSwitch.generation, first + 1)
     }
 }
+
+final class TargetSafetyListTests: XCTestCase {
+    func testSensitiveAppsAreRefused() async throws {
+        let keychain = TargetApplication(processIdentifier: 7, bundleIdentifier: "com.apple.keychainaccess", name: "Keychain Access")
+        XCTAssertTrue(TargetSafetyList.isBlocked(keychain))
+        XCTAssertFalse(TargetSafetyList.isBlocked(testTarget))
+
+        let environment = FakeEnvironment()
+        let engine = AutomationEngine(environment: environment, sink: RecordingSink(), recorder: nil)
+        do {
+            try await engine.start(profile: makeProfile(), target: keychain, policy: SafetyPolicy())
+            XCTFail("blocked target must be refused")
+        } catch let error as AutomationError {
+            XCTAssertEqual(error, .targetNotAllowed("Keychain Access"))
+        }
+    }
+}

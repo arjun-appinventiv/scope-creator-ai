@@ -1,0 +1,227 @@
+# MotionLab
+
+MotionLab is a native macOS app that generates synthetic mouse and keyboard events inside **one application
+you explicitly select**, for authorised UI automation, testing and interaction experiments.
+
+It is built with Swift 6, SwiftUI, Core Graphics, the Accessibility API and SQLite, with no third-party
+dependencies.
+
+> **Authorised use only.** MotionLab tags every event it generates as synthetic and must not be used to
+> simulate a person's presence or activity, for example to look active to monitoring, attendance or
+> time-tracking software. The app asks you to accept this before automation can start.
+
+---
+
+## Features
+
+| Area | What you get |
+|---|---|
+| **Dashboard** | Status (Idle / Running / Paused), live session timer, lifetime mouse and keyboard event totals, completed sessions, current profile, quick controls, recent sessions |
+| **Mouse automation** | Straight-line or curved (cubic Bézier, eased) movement, configurable movement duration, pause between movements (frequency), edge inset. The pointer is confined to the target's front window |
+| **Keyboard automation** | Configurable test text and interval. Keystrokes go to the target process only, never to password fields or while macOS Secure Input is on, and by default only into text inputs. Return/Tab are skipped unless allowed |
+| **Scheduler** | Session duration, number of sessions (1 to 100), pause between sessions, manual start/pause/resume/stop. Runs are always finite |
+| **Profiles** | Any number of named profiles with mouse, keyboard and schedule settings and an optional remembered target app. Create, edit, duplicate, delete |
+| **Activity history** | SQLite: start/end time, active duration, event counts, withheld keystrokes, profile, target, outcome, and a per-session log of errors and interruptions. Filter, inspect, delete |
+| **Safety** | Emergency STOP button (always visible), ⌘. in the app, ⌃⌥⌘. from anywhere, immediate stop when the target quits, events suspended the instant the target leaves the foreground, floating non-activating controls, menu bar status item, optional stop-on-physical-input, denylist of sensitive apps |
+
+## Requirements
+
+- macOS 14 Sonoma or later
+- Xcode 16 or later (Swift 6 toolchain)
+- Accessibility permission for MotionLab (requested in the app)
+
+## Setup and build
+
+There are three equivalent ways to build. All use the same sources.
+
+### 1. Xcode project (recommended for development)
+
+The `.xcodeproj` is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen), so it
+never drifts from the source tree:
+
+```bash
+brew install xcodegen
+```
+
+```bash
+cd MotionLab && xcodegen generate && open MotionLab.xcodeproj
+```
+
+Select the **MotionLab** scheme and press ⌘R. Set your team under *Signing & Capabilities* if Xcode asks.
+⌘U runs the unit tests.
+
+### 2. Open the Swift package directly
+
+```bash
+open MotionLab/Package.swift
+```
+
+Xcode opens the package with `MotionLab` (app) and `MotionLabCore` schemes. This runs the app as a bare
+executable rather than a `.app` bundle, which is fine for development. "Open at login" needs a bundle and is
+unavailable this way.
+
+### 3. Command line
+
+```bash
+cd MotionLab && swift build && swift test
+```
+
+```bash
+cd MotionLab && scripts/build-app.sh && open build/MotionLab.app
+```
+
+## First run
+
+1. Read and accept the authorised-use notice.
+2. **Settings > Request Permission**, then enable MotionLab in *System Settings > Privacy & Security >
+   Accessibility*, and press **Check Again**. (When running from Xcode or Terminal, the entry may appear as
+   Xcode or Terminal instead.)
+3. Open a test application, for example **TextEdit** with a new document.
+4. **Automation**: pick the test application and a profile (try *Gentle Curves* first, then *Typing Smoke
+   Test* with the cursor in the TextEdit document).
+5. Press **Start**. MotionLab brings the target to the front and starts generating events. The floating
+   control panel and the banner show what is happening. Press **Pause**, **Stop**, or the red **STOP**.
+
+## Safety model
+
+| Rule | Implementation |
+|---|---|
+| Events only in the selected app | Before every tick the engine checks the target is the system-wide focused app (Accessibility). Pointer positions are generated inside, and checked against, the target's front window frame. Keystrokes are posted with `CGEvent.postToPid` to the target process only |
+| Stop when the target is lost | Target quits: the session ends immediately (`Target quit`). Target leaves the foreground: events are suspended at once, and the session ends if it does not return within the grace period (Settings, default 10 s, 0 = strict) |
+| Never type into password fields | Keystrokes are withheld when the focused element is an `AXSecureTextField`, when macOS Secure Event Input is active, when focus is in another process, when nothing is focused, and (default) when the focused element is not a text input. Withheld keystrokes are counted and logged |
+| Immediate emergency stop | A lock-protected kill switch is checked synchronously before every event, so STOP takes effect before the engine actor is even scheduled. Triggers: STOP button (window, banner, floating panel, menu bar), ⌘., ⌃⌥⌘. globally, optional physical input |
+| No overlapping sessions | One `actor` owns all run state; `start` throws `alreadyRunning` while a run exists; sessions in a run execute sequentially |
+| No hidden operation | Status in the toolbar, a banner on every screen, a floating panel and a menu bar item while running |
+| No background or automatic startup | Nothing starts automatically. Closing the window quits the app. Quitting trips the kill switch and records the running session as `MotionLab quit`. "Open at login" is off by default, only changes when you flip it, and never starts automation |
+| Not disguised | Every event carries `0x4D4F544E4C4142` ("MOTNLAB") in `kCGEventSourceUserData`. Mouse and key timing is regular and visibly synthetic |
+| Sensitive apps refused | Password managers, Keychain Access, System Settings, loginwindow and SecurityAgent are never offered and are rejected by the engine |
+
+## Architecture
+
+```
+MotionLab/
+├── Package.swift                 Swift package: 3 targets + tests
+├── project.yml                   XcodeGen spec → MotionLab.xcodeproj (app bundle)
+├── Sources/
+│   ├── CSQLite/                  SQLite module map (Linux only; macOS uses the SDK's SQLite3)
+│   ├── MotionLabCore/            Platform-independent, fully unit-tested
+│   │   ├── Models/               AutomationProfile, SessionRecord, EngineSnapshot, AppSettings
+│   │   ├── Persistence/          SQLiteDatabase wrapper, migrations, repositories
+│   │   ├── Automation/           AutomationEngine (actor), MotionPathGenerator, KeystrokePlanner, KillSwitch, protocols
+│   │   ├── Services/             Formatting, TargetMatcher, HistoryFilter, TargetSafetyList
+│   │   └── ViewModels/           AppModel (@Observable root model), ProfileEditorModel
+│   ├── MotionLabMac/             macOS adapters (Services layer)
+│   │   ├── MacTargetEnvironment  Accessibility + CGWindowList: frontmost app, window frame, focus, activation
+│   │   ├── MacEventSink          CGEvent posting with the synthetic marker
+│   │   └── SystemServices        Accessibility permission, login item, hotkey and physical-input monitors
+│   └── MotionLab/                The app
+│       ├── App/                  @main App, AppDelegate (lifecycle, monitors, floating panel)
+│       └── Views/                Dashboard, Automation, Profiles, History, Settings, components
+├── Tests/MotionLabCoreTests/     XCTest
+├── Packaging/                    Info.plist, entitlements
+└── scripts/                      build-app.sh, package-dmg.sh
+```
+
+The engine talks to the outside world only through three protocols: `TargetEnvironment`, `EventSink` and
+`AutomationClock`. The app injects the macOS implementations; tests inject fakes and a fast clock. That is
+why the automation and safety logic is tested end to end without a Mac.
+
+**Data flow.** Views call `AppModel` (main actor) → `AutomationEngine` (actor) runs the session loop at 60 Hz
+→ publishes `EngineSnapshot`s on an `AsyncStream` → `AppModel` updates observable state → SwiftUI re-renders.
+The engine writes session start, periodic checkpoints (every 2 s), log lines and the final result through
+the `SessionRecorder` protocol, implemented by `HistoryRepository` (SQLite).
+
+**Database.** `~/Library/Application Support/MotionLab/motionlab.sqlite` (WAL). Tables: `profiles` (JSON
+payload), `sessions`, `session_log` (cascade delete), `settings`. Schema version is tracked with
+`PRAGMA user_version`. At launch, sessions left open by a crash or force quit are closed and marked
+*Interrupted (recovered)*.
+
+## Design decisions (ambiguous requirements)
+
+- **"Stop when the app loses its authorised target."** Losing the target suspends event generation at once.
+  Quitting the target ends the session immediately. Leaving the foreground ends the session after a
+  configurable grace period (default 10 s; set 0 for strict). A short grace period is needed because
+  pressing Pause in MotionLab's main window itself moves focus away from the target; the floating panel is
+  non-activating so it avoids that entirely.
+- **Pause and focus.** While the user has paused, focus loss is expected and does not end the session.
+  Resume re-activates the target before any event is sent.
+- **Event counts.** A "mouse event" is one posted pointer-move event (about 60 per second of movement). A
+  "keyboard event" is one keystroke (a key-down/key-up pair). Withheld keystrokes are counted separately.
+- **Session duration** is active time. Time paused or with the target in the background does not count.
+- **Dashboard totals** come from finished sessions in SQLite plus the live counters of the session in progress.
+  "Completed sessions" counts sessions that ran to their full duration.
+- **No clicks or scrolling.** The requirement is pointer movement and keystrokes. Random clicks in a test app
+  can trigger destructive actions, so they are deliberately not implemented.
+- **Return and Tab** are skipped by default so typing tests cannot submit forms or move focus.
+- **Not sandboxed.** Posting events to other apps and reading their Accessibility tree is impossible in the
+  App Sandbox, so MotionLab is distributed outside the Mac App Store (Developer ID).
+- **Xcode project generated by XcodeGen** rather than a hand-maintained `.pbxproj`, so it is reproducible and
+  reviewable. `Package.swift` also opens directly in Xcode.
+
+## Testing
+
+```bash
+cd MotionLab && swift test
+```
+
+69 tests cover models and validation, the SQLite layer (CRUD, migrations, transactions, crash recovery,
+persistence across reopen), path generation (bounds, curvature, determinism), keystroke planning, the
+focus policy, and the engine end to end: start/pause/resume/stop, emergency stop, overlapping runs,
+target quit, focus loss with and without grace, permission revoked mid-run, password fields, secure input,
+multi-session scheduling, and the app model (dashboard metrics, profiles, settings, shutdown, recovery).
+See [TEST_RESULTS.md](TEST_RESULTS.md).
+
+## Packaging and distribution
+
+```bash
+cd MotionLab && UNIVERSAL=1 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" scripts/build-app.sh
+```
+
+```bash
+cd MotionLab && scripts/package-dmg.sh
+```
+
+Notarize the disk image (one-time: `xcrun notarytool store-credentials motionlab-notary`):
+
+```bash
+xcrun notarytool submit MotionLab/build/MotionLab.dmg --keychain-profile motionlab-notary --wait
+```
+
+```bash
+xcrun stapler staple MotionLab/build/MotionLab.dmg
+```
+
+From Xcode instead: *Product > Archive*, then *Distribute App > Developer ID*.
+
+Notes:
+- Without a Developer ID, `build-app.sh` signs ad hoc (`-`). That runs locally, but macOS ties Accessibility
+  permission to the signature, so you may need to re-grant permission after each rebuild. Remove the old
+  MotionLab entry in System Settings if it stops working.
+- The bundle identifier is `dev.motionlab.MotionLab`. Change it in `project.yml` and `Packaging/Info.plist`.
+
+## Verifying on a Mac (acceptance checklist)
+
+| Criterion | How to check |
+|---|---|
+| App launches | `scripts/build-app.sh && open build/MotionLab.app` |
+| Dashboard metrics update | Run *Gentle Curves* against TextEdit; watch the timer and mouse count rise, then *Completed sessions* increment |
+| Start, pause, stop | Use the floating panel: Pause (counts freeze), Resume, Stop (history shows *Stopped by user*) |
+| Events in the designated app | The pointer stays inside the TextEdit window; *Typing Smoke Test* types into the document |
+| Profiles save and load | Edit a profile, Save, quit, relaunch, reselect it |
+| History persists | Quit and relaunch: *Activity History* still lists every session |
+| Emergency STOP | Press ⌃⌥⌘. while TextEdit is frontmost: movement stops instantly, history shows *Emergency stop* |
+| Nothing continues after exit | Quit MotionLab mid-run: movement stops; the session is recorded as *MotionLab quit* |
+| Password safety | Focus a password field (for example in a browser login form) with a keyboard profile: no characters appear; *Withheld* rises |
+| Target loss | Click another app mid-run: events stop at once; after the grace period the session ends as *Target lost focus* |
+
+## Troubleshooting
+
+- **Start is disabled.** Hover over it: the tooltip states the reason (notice not accepted, no permission,
+  no target, invalid profile).
+- **"Accessibility permission not granted" after granting it.** Remove MotionLab from the Accessibility list,
+  add it again, and press *Check Again*. Rebuilt ad-hoc binaries count as new apps.
+- **Pointer does not move.** The target must have a visible window. The log says so if it has none.
+- **No keystrokes.** Click into a text field of the target first, or turn off *Only type into text fields*.
+  The log explains every withheld keystroke.
+- **Stop on physical input stops immediately.** This option relies on the synthetic marker being visible to
+  global event monitors; if your macOS version strips it, leave the option off (it is off by default).

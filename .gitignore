@@ -22,3 +22,11 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# MotionLab (Swift)
+MotionLab/.build/
+MotionLab/.build-linux/
+MotionLab/.swiftpm/
+MotionLab/build/
+MotionLab/*.xcodeproj/xcuserdata/
+MotionLab/*.xcodeproj/project.xcworkspace/xcuserdata/
